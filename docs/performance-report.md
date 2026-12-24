@@ -18,7 +18,7 @@ Web Vitals from Playwright (`performance` observer, mobile 390×844): CLS 0.0047
 ## Changes that produced the improvement
 
 1. `src/app/login/page.tsx` — Firebase client SDK is imported on demand only when Google sign-in is clicked; removed ~120 KB of Firebase chunks from `/login` initial load and `/` link prefetch.
-2. `src/lib/db/index.ts` — private and legacy-public Blob workspace reads run in parallel (private wins), halving round trips for new users without losing legacy public data.
+2. `src/lib/db/index.ts` — workspace reads prefer durable private Blob state on every request (with legacy public read fallback) instead of serving stale in-memory cache across serverless containers; unhandled Firestore fallback rejections removed.
 3. `src/lib/firebase/server.ts` — `getAdminFirestore()` returns `null` without `FIREBASE_SERVICE_ACCOUNT_KEY`, eliminating unhandled `Could not load the default credentials` rejections that previously delayed requests.
 4. `src/components/IntegrationStatusPanel.tsx` — local-only widget uses `useSyncExternalStore` for hydration-safe hostname detection (fixes hydration mismatch, satisfies React Compiler lint rule).
 
@@ -34,3 +34,4 @@ Web Vitals from Playwright (`performance` observer, mobile 390×844): CLS 0.0047
 
 - Lighthouse TBT remains above the "good" 200 ms threshold on simulated slow mobile CPU; no further major bundle work was done to avoid destabilizing verified functionality.
 - Local measurements do not include Vercel edge/network latency; production values must be measured separately after deployment.
+- Measurements were taken before the final production runtime fixes (`firebase-admin` lazy import and cross-container Blob reads). Those are server-only changes with no added client bundle; a fresh local measurement has not been rerun after them.
