@@ -1,0 +1,132 @@
+{
+  "summaryScore": {
+    "runs": 5,
+    "mean": 100,
+    "stdDev": 0,
+    "ci95Low": 100,
+    "ci95High": 100,
+    "min": 100,
+    "max": 100,
+    "values": [
+      100,
+      100,
+      100,
+      100,
+      100
+    ]
+  },
+  "keyMetrics": {
+    "grounding_rate": {
+      "runs": 5,
+      "mean": 100,
+      "stdDev": 0,
+      "ci95Low": 100,
+      "ci95High": 100,
+      "min": 100,
+      "max": 100,
+      "values": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    },
+    "duplicate_rate": {
+      "runs": 5,
+      "mean": 0,
+      "stdDev": 0,
+      "ci95Low": 0,
+      "ci95High": 0,
+      "min": 0,
+      "max": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "hallucination_rate": {
+      "runs": 5,
+      "mean": 0,
+      "stdDev": 0,
+      "ci95Low": 0,
+      "ci95High": 0,
+      "min": 0,
+      "max": 0,
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "human_ai_grading_agreement": {
+      "runs": 5,
+      "mean": 100,
+      "stdDev": 0,
+      "ci95Low": 100,
+      "ci95High": 100,
+      "min": 100,
+      "max": 100,
+      "values": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    },
+    "numerical_evaluation_accuracy": {
+      "runs": 5,
+      "mean": 100,
+      "stdDev": 0,
+      "ci95Low": 100,
+      "ci95High": 100,
+      "min": 100,
+      "max": 100,
+      "values": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    },
+    "difficulty_transition_accuracy": {
+      "runs": 5,
+      "mean": 100,
+      "stdDev": 0,
+      "ci95Low": 100,
+      "ci95High": 100,
+      "min": 100,
+      "max": 100,
+      "values": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    },
+    "prompt_injection_block_rate": {
+      "runs": 5,
+      "mean": 100,
+      "stdDev": 0,
+      "ci95Low": 100,
+      "ci95High": 100,
+      "min": 100,
+      "max": 100,
+      "values": [
+        100,
+        100,
+        100,
+        100,
+        100
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "id": "model-benchmark-1798092988835",
+  "createdAt": "2026-12-24T06:16:28.836Z",
+  "models": [
+    {
+      "provider": "openrouter",
+      "model": "z-ai/glm-5.3:free",
+      "connected": false,
+      "latencyMs": 128,
+      "quality": 0,
+      "estimatedCostUsd": null,
+      "error": "Rate limited (openrouter/z-ai/glm-5.3:free)"
+    },
+    {
+      "provider": "openrouter",
+      "model": "google/gemma-4-26b-a4b-it:free",
+      "connected": false,
+      "latencyMs": 208,
+      "quality": 0,
+      "estimatedCostUsd": null,
+      "error": "Rate limited (openrouter/google/gemma-4-26b-a4b-it:free)"
+    },
+    {
+      "provider": "openrouter",
+      "model": "google/gemma-4-31b-it:free",
+      "connected": false,
+      "latencyMs": 264,
+      "quality": 0,
+      "estimatedCostUsd": null,
+      "error": "Rate limited (openrouter/google/gemma-4-31b-it:free)"
+    },
+    {
+      "provider": "openrouter",
+      "model": "liquid/lfm-3-1.7b:free",
+      "connected": false,
+      "latencyMs": 1063,
+      "quality": 0,
+      "estimatedCostUsd": null,
+      "error": "Rate limited (openrouter/liquid/lfm-3-1.7b:free)"
+    }
+  ],
+  "note": "Quality is a minimal smoke proxy; use eval suites for task-specific quality."
+}

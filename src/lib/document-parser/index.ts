@@ -1,4 +1,4 @@
-import mammoth from 'mammoth';
+﻿import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 
 // Supported mime types and extensions
@@ -103,11 +103,11 @@ export async function extractTextFromFile(
     }
 
     return { text: '', error: 'Unknown file format' };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error(`Error parsing file ${fileName}:`, error);
     return {
       text: '',
-      error: `Failed to extract text from ${fileName}: ${error.message || String(error)}`,
+      error: `Failed to extract text from ${fileName}: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }

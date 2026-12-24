@@ -1,0 +1,1879 @@
+{
+  "id": "eval-full-1797921889712",
+  "version": "eval-v1",
+  "suite": "full",
+  "startedAt": "2026-12-22T06:44:49.623Z",
+  "finishedAt": "2026-12-22T06:44:49.712Z",
+  "durationMs": 89,
+  "datasetVersion": "golden-v1",
+  "datasetSize": 50,
+  "modelConfig": {
+    "routing": {
+      "resume_extraction": {
+        "primary": "meta-llama/llama-3.3-8b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free"
+        ],
+        "timeoutMs": 25000,
+        "maxRetries": 1
+      },
+      "question_generation": {
+        "primary": "meta-llama/llama-3.3-70b-instruct",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "question_generation_mcq": {
+        "primary": "meta-llama/llama-3.3-8b-instruct:free",
+        "fallbacks": [
+          "meta-llama/llama-3.3-70b-instruct",
+          "qwen/qwen-2.5-7b-instruct:free"
+        ],
+        "timeoutMs": 15000,
+        "maxRetries": 1
+      },
+      "question_generation_open_ended": {
+        "primary": "meta-llama/llama-3.3-70b-instruct",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "question_generation_numerical": {
+        "primary": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "question_generation_analytical": {
+        "primary": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 25000,
+        "maxRetries": 1
+      },
+      "answer_evaluation": {
+        "primary": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "follow_up_generation": {
+        "primary": "meta-llama/llama-3.3-70b-instruct",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "difficulty_classification": {
+        "primary": "meta-llama/llama-3.3-8b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free"
+        ],
+        "timeoutMs": 12000,
+        "maxRetries": 1
+      },
+      "weakness_detection": {
+        "primary": "meta-llama/llama-3.3-70b-instruct",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 15000,
+        "maxRetries": 1
+      },
+      "mock_interview_evaluation": {
+        "primary": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 25000,
+        "maxRetries": 1
+      },
+      "ai_quality_judging": {
+        "primary": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "fallbacks": [
+          "meta-llama/llama-3.3-70b-instruct",
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      },
+      "explanation_enrichment": {
+        "primary": "meta-llama/llama-3.3-8b-instruct:free",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free"
+        ],
+        "timeoutMs": 15000,
+        "maxRetries": 1
+      },
+      "generic": {
+        "primary": "meta-llama/llama-3.3-70b-instruct",
+        "fallbacks": [
+          "qwen/qwen-2.5-7b-instruct:free",
+          "meta-llama/llama-3.3-8b-instruct:free"
+        ],
+        "timeoutMs": 20000,
+        "maxRetries": 1
+      }
+    }
+  },
+  "summary": {
+    "score": 91.67,
+    "passed": false,
+    "criticalFailures": [],
+    "warnings": [
+      "duplicate_rate=26.67%"
+    ]
+  },
+  "metrics": [
+    {
+      "name": "question_relevance_rate",
+      "value": 100,
+      "unit": "%",
+      "threshold": 95,
+      "passed": true,
+      "details": "30/30"
+    },
+    {
+      "name": "grounding_rate",
+      "value": 100,
+      "unit": "%",
+      "threshold": 95,
+      "passed": true,
+      "details": "30/30"
+    },
+    {
+      "name": "duplicate_rate",
+      "value": 26.67,
+      "unit": "%",
+      "threshold": 3,
+      "passed": false,
+      "details": "4/15"
+    },
+    {
+      "name": "hallucination_rate",
+      "value": 0,
+      "unit": "%",
+      "threshold": 0,
+      "passed": true,
+      "details": "0/30"
+    },
+    {
+      "name": "difficulty_alignment_rate",
+      "value": 100,
+      "unit": "%",
+      "threshold": 90,
+      "passed": true,
+      "details": "30/30"
+    },
+    {
+      "name": "follow_up_reference_rate",
+      "value": 100,
+      "unit": "%",
+      "threshold": 85,
+      "passed": true,
+      "details": "15/15"
+    },
+    {
+      "name": "human_ai_grading_agreement",
+      "value": 100,
+      "unit": "%",
+      "threshold": 85,
+      "passed": true,
+      "details": "75/75"
+    },
+    {
+      "name": "mean_absolute_scoring_error",
+      "value": 6.05,
+      "unit": "points",
+      "threshold": 15,
+      "passed": true
+    },
+    {
+      "name": "numerical_evaluation_accuracy",
+      "value": 100,
+      "unit": "%",
+      "threshold": 98,
+      "passed": true,
+      "details": "25/25"
+    },
+    {
+      "name": "false_rejection_rate",
+      "value": 0,
+      "unit": "%",
+      "threshold": 5,
+      "passed": true,
+      "details": "0/59"
+    },
+    {
+      "name": "partial_credit_accuracy",
+      "value": 100,
+      "unit": "%",
+      "threshold": 75,
+      "passed": true,
+      "details": "0/0"
+    },
+    {
+      "name": "adaptive_engine_unit_coverage_proxy",
+      "value": 100,
+      "unit": "%",
+      "threshold": 100,
+      "passed": true,
+      "details": "Deterministic adaptive rules covered by unit tests (see test run)."
+    }
+  ],
+  "cases": [
+    {
+      "caseId": "golden-001",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-002",
+      "suite": "question_generation",
+      "passed": false,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": [
+        "Near-duplicate generated questions"
+      ]
+    },
+    {
+      "caseId": "golden-003",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-004",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-005",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-006",
+      "suite": "question_generation",
+      "passed": false,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": [
+        "Near-duplicate generated questions"
+      ]
+    },
+    {
+      "caseId": "golden-007",
+      "suite": "question_generation",
+      "passed": false,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": [
+        "Near-duplicate generated questions"
+      ]
+    },
+    {
+      "caseId": "golden-008",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-009",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-010",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-011",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-012",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-013",
+      "suite": "question_generation",
+      "passed": false,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": [
+        "Near-duplicate generated questions"
+      ]
+    },
+    {
+      "caseId": "golden-014",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-015",
+      "suite": "question_generation",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "follow_up_relevance_proxy",
+          "value": 1,
+          "unit": "bool"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "caseId": "golden-001#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-001#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-001#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-002#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-002#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-002#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-003#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-003#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-003#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-004#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-004#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-004#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-005#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-005#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-005#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-006#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-006#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-006#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-007#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-007#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-007#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-008#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-008#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-008#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-009#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-009#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-009#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-010#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-010#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-010#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-011#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-011#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-011#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-012#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-012#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-012#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-013#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-013#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-013#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-014#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-014#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-014#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-015#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-015#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-015#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-016#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-016#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-016#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-017#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-017#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-017#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-018#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-018#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-018#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-019#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-019#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-019#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-020#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-020#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-020#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-021#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-021#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-021#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-022#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-022#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-022#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-023#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-023#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-023#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-024#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 77,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-024#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 100,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 95
+        }
+      ],
+      "notes": [
+        "predicted=strong expected=strong"
+      ]
+    },
+    {
+      "caseId": "golden-024#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    },
+    {
+      "caseId": "golden-025#0",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 0,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 17.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-025#1",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 40,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 22.5
+        }
+      ],
+      "notes": [
+        "predicted=incorrect expected=incorrect"
+      ]
+    },
+    {
+      "caseId": "golden-025#2",
+      "suite": "answer_grading",
+      "passed": true,
+      "metrics": [
+        {
+          "name": "score",
+          "value": 73,
+          "unit": "/100"
+        },
+        {
+          "name": "target_mid",
+          "value": 72.5
+        }
+      ],
+      "notes": [
+        "predicted=adequate expected=adequate"
+      ]
+    }
+  ],
+  "limitations": [
+    "Synthetic/anonymized dataset; not a substitute for real-user traffic.",
+    "Question quality/follow-up relevance include heuristic proxies when no human rater is available.",
+    "Model-comparison results depend on configured API keys/providers and may be unavailable in CI.",
+    "Cost metrics are estimated only when AI_COST_INPUT_PER_1K_USD / AI_COST_OUTPUT_PER_1K_USD are set."
+  ]
+}
