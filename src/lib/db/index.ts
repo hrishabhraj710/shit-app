@@ -166,10 +166,7 @@ async function readBlobWorkspace(pathname: string, userId: string, access: 'priv
     useCache: false,
     ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
   });
-  if (!result || result.statusCode !== 200 || !result.stream) {
-    console.warn('[workspace] blob get miss:', access, result?.statusCode ?? 'no-result');
-    return null;
-  }
+  if (!result || result.statusCode !== 200 || !result.stream) return null;
   const text = await new Response(result.stream).text();
   const parsed = JSON.parse(text) as WorkspaceState;
   return { state: normalizeWorkspace(parsed, userId), url: result.blob.url };
@@ -184,24 +181,27 @@ async function readWorkspaceFromBlob(userId: string): Promise<WorkspaceState | n
   if (!isBlobConfigured()) return null;
   const pathname = workspacePath(userId);
   // Workspaces contain private resume text and answers: always prefer private blob reads.
-  // Check legacy public path in parallel so new users do not pay two sequential round trips,
-  // while pre-existing public workspaces are still loaded without losing user data.
-  const [privateSettled, legacySettled] = await Promise.allSettled([
-    readBlobWorkspace(pathname, userId, 'private'),
-    readBlobWorkspace(pathname, userId, 'public'),
-  ]);
-  if (privateSettled.status === 'rejected') {
-    console.warn('[workspace] private blob read failed:', sanitizeBlobError(privateSettled.reason));
+  try {
+    const privateResult = await readBlobWorkspace(pathname, userId, 'private');
+    if (privateResult) {
+      workspaceMeta.set(userId, { url: privateResult.url });
+      return privateResult.state;
+    }
+  } catch (err) {
+    console.warn('[workspace] private blob read failed:', sanitizeBlobError(err));
   }
-  if (legacySettled.status === 'rejected') {
-    console.warn('[workspace] legacy public blob read failed:', sanitizeBlobError(legacySettled.reason));
+  // Backward compatibility: read pre-existing public workspaces without losing user data.
+  // The next write re-uploads the same pathname as private.
+  try {
+    const legacy = await readBlobWorkspace(pathname, userId, 'public');
+    if (legacy) {
+      workspaceMeta.set(userId, { url: legacy.url });
+      return legacy.state;
+    }
+  } catch (err) {
+    console.warn('[workspace] legacy public blob read failed:', sanitizeBlobError(err));
   }
-  const result =
-    (privateSettled.status === 'fulfilled' ? privateSettled.value : null) ||
-    (legacySettled.status === 'fulfilled' ? legacySettled.value : null);
-  if (!result) return null;
-  workspaceMeta.set(userId, { url: result.url });
-  return result.state;
+  return null;
 }
 
 async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Promise<void> {
@@ -217,7 +217,6 @@ async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Prom
       cacheControlMaxAge: 0,
       ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
     });
-    console.warn('[workspace] blob put ok:', new URL(result.url).hostname);
     workspaceMeta.set(userId, { url: result.url });
   } catch (err) {
     console.warn('[workspace] blob write failed:', sanitizeBlobError(err));
@@ -286,14 +285,29 @@ async function readWorkspaceFromFirestoreLegacy(userId: string): Promise<Workspa
 }
 
 async function loadWorkspace(userId: string): Promise<WorkspaceState> {
+  // Serverless functions run in multiple independent containers: an in-memory cache
+  // would serve stale workspaces after another container persists a mutation.
+  // Always read durable Blob state first when configured; memory is only a fallback.
+  if (isBlobConfigured()) {
+    const fromBlob = await readWorkspaceFromBlob(userId);
+    if (fromBlob) {
+      memoryWorkspaces.set(userId, fromBlob);
+      return fromBlob;
+    }
+    const memFallback = memoryWorkspaces.get(userId);
+    if (memFallback) return normalizeWorkspace(memFallback, userId);
+    const diskFallback = await readWorkspaceFromDisk(userId);
+    if (diskFallback) {
+      memoryWorkspaces.set(userId, diskFallback);
+      return diskFallback;
+    }
+    const fresh = emptyWorkspace(userId);
+    memoryWorkspaces.set(userId, fresh);
+    return fresh;
+  }
+
   const mem = memoryWorkspaces.get(userId);
   if (mem) return normalizeWorkspace(mem, userId);
-
-  const fromBlob = await readWorkspaceFromBlob(userId);
-  if (fromBlob) {
-    memoryWorkspaces.set(userId, fromBlob);
-    return fromBlob;
-  }
 
   const fromFirestore = await readWorkspaceFromFirestoreLegacy(userId);
   if (fromFirestore) {
