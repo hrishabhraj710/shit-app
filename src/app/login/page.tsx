@@ -1,11 +1,18 @@
-'use client';
+﻿'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Sparkles, ArrowRight, Lock, Mail, User, AlertCircle, Loader2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
-import { signInWithGoogle, isFirebaseConfigured } from '@/lib/firebase/client';
+
+function isFirebaseConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
+      process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
+      !process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID.includes('your-firebase-project')
+  );
+}
 
 function GoogleIcon() {
   return (
@@ -33,21 +40,13 @@ function GoogleIcon() {
 function AuthContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get('tab') === 'signup' ? 'signup' : 'login';
-
-  const [activeTab, setActiveTab] = useState<'login' | 'signup'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'login' | 'signup'>(() => (searchParams.get('tab') === 'signup' ? 'signup' : 'login'));
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (searchParams.get('tab') === 'signup') {
-      setActiveTab('signup');
-    }
-  }, [searchParams]);
 
   // Google OAuth sign-in via Firebase
   const handleGoogleSignIn = async () => {
@@ -61,34 +60,34 @@ function AuthContent() {
         );
       }
 
+      // Load Firebase SDK on demand so it is not included in the initial/prefetched bundle.
+      const { signInWithGoogle } = await import('@/lib/firebase/client');
       const result = await signInWithGoogle();
       if (!result) return;
 
       const { user, idToken } = result;
 
-      // Exchange Firebase ID Token with server to create/retrieve profile in Firestore & set cookie
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id_token: idToken,
-          uid: user.uid,
+          mode: 'google',
+          idToken,
           email: user.email,
-          full_name: user.displayName || user.email?.split('@')[0] || 'Developer',
-          avatar_url: user.photoURL,
+          name: user.displayName || user.email?.split('@')[0] || 'Developer',
         }),
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || 'Failed to synchronize Firebase session');
       }
 
       router.push('/dashboard');
       router.refresh();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Google sign-in error:', err);
-      setErrorMessage(err.message || 'Google sign-in failed');
+      setErrorMessage(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
       setIsGoogleLoading(false);
     }
@@ -102,8 +101,8 @@ function AuthContent() {
     const endpoint = activeTab === 'signup' ? '/api/auth/signup' : '/api/auth/login';
     const payload =
       activeTab === 'signup'
-        ? { email, password, full_name: fullName }
-        : { email, password };
+        ? { mode: 'credentials' as const, email, password, name: fullName }
+        : { mode: 'credentials' as const, email, password };
 
     try {
       const res = await fetch(endpoint, {
@@ -112,15 +111,15 @@ function AuthContent() {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         throw new Error(data.error || 'Authentication failed');
       }
 
       router.push('/dashboard');
       router.refresh();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Authentication error');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Authentication error');
       setIsLoading(false);
     }
   };
@@ -132,7 +131,7 @@ function AuthContent() {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_demo: true }),
+        body: JSON.stringify({ mode: 'demo' }),
       });
 
       if (!res.ok) {
@@ -141,8 +140,8 @@ function AuthContent() {
 
       router.push('/dashboard');
       router.refresh();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Demo access error');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Demo access error');
       setIsLoading(false);
     }
   };

@@ -74,6 +74,26 @@ export default function Navbar() {
             Dashboard
           </Link>
           <Link
+            href="/mastery"
+            className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              pathname === '/mastery'
+                ? 'text-neutral-900 bg-neutral-100'
+                : 'text-neutral-700 hover:text-neutral-900 hover:bg-neutral-50'
+            }`}
+          >
+            Mastery
+          </Link>
+          <Link
+            href="/history"
+            className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              pathname === '/history'
+                ? 'text-neutral-900 bg-neutral-100'
+                : 'text-neutral-700 hover:text-neutral-900 hover:bg-neutral-50'
+            }`}
+          >
+            History
+          </Link>
+          <Link
             href="/#upload"
             className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors ${
               pathname === '/upload'
@@ -119,6 +139,22 @@ export default function Navbar() {
                   >
                     <LayoutDashboard className="h-4 w-4 text-neutral-600" />
                     Dashboard
+                  </Link>
+                  <Link
+                    href="/mastery"
+                    onClick={() => setShowDropdown(false)}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    <Brain className="h-4 w-4 text-neutral-600" />
+                    Mastery & Weaknesses
+                  </Link>
+                  <Link
+                    href="/history"
+                    onClick={() => setShowDropdown(false)}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    <LayoutDashboard className="h-4 w-4 text-neutral-600" />
+                    Interview History
                   </Link>
                   <Link
                     href="/profile"

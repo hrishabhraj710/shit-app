@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useState } from 'react';
 import { AlertTriangle, X, RefreshCw, Trash2 } from 'lucide-react';
@@ -35,14 +35,14 @@ export default function ResetModal({
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || 'Reset failed');
       }
 
       onResetComplete();
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Failed to reset progress');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset progress');
     } finally {
       setIsSubmitting(false);
     }

@@ -1,850 +1,1279 @@
+﻿import { getAdminFirestore } from '@/lib/firebase/server';
+import { get, head, put } from '@vercel/blob';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
+  AnswerAttempt,
+  AnswerEvaluation,
+  DashboardMetrics,
+  InterviewMode,
+  MasteryProfile,
+  MockInterviewReport,
+  MockPhase,
+  PracticeSession,
   Profile,
-  Resume,
   Project,
   ProjectFile,
-  PracticeSession,
   Question,
-  AnswerAttempt,
-  TopicMastery,
-  UserStreak,
-  DashboardMetrics,
-  AIResumeAnalysisResult,
+  Resume,
   SubmitAnswerPayload,
   SubmitAnswerResponse,
+  TopicMastery,
+  UploadJob,
+  UserStreak,
+  WorkspaceState,
+  HistoryPage,
+  SessionSummary,
+  AIResumeAnalysisResult,
   CorrectOption,
 } from '@/types';
-import { getAdminFirestore } from '@/lib/firebase/server';
-import { evaluateTopicPerformance, calculateStreakUpdate } from '@/lib/adaptive-engine/rules';
-import { generateQuestionBatch } from '@/lib/ai/question-generator';
+import { evaluateTopicPerformance, calculateStreakUpdate, applyManualDifficulty } from '@/lib/adaptive-engine/rules';
+import { buildMasteryProfile, pickWeakTopics, summarizeSessions } from '@/lib/adaptive-engine/mastery';
+import {
+  buildFallbackQuestion,
+  draftToQuestion,
+  getProjectTopics,
+  resolvePhase,
+  generateQuestion,
+} from '@/lib/ai/question-generator';
+import { evaluateResponse } from '@/lib/ai/evaluator';
+import { buildDeterministicReport, generateMockInterviewReport } from '@/lib/ai/report';
+import { getModeConfig, type InterviewModeConfig } from '@/lib/interview/modes';
+import { toExtractedContent, type GroundedProjectDraft } from '@/lib/ai/resume-analyzer';
 
-// ============================================================================
-// IN-MEMORY / LOCAL FALLBACK STORE
-// Used for guest/demo users or when Firebase is not configured yet
-// ============================================================================
+const WORKSPACE_VERSION = 2 as const;
+const BLOB_PREFIX = 'shit-app/workspaces/v2';
+const LOCAL_ROOT = path.join(process.cwd(), '.data', 'workspaces');
 
-interface LocalStore {
-  profiles: Map<string, Profile>;
-  resumes: Map<string, Resume>;
-  projects: Map<string, Project>;
-  projectFiles: Map<string, ProjectFile>;
-  sessions: Map<string, PracticeSession>;
-  questions: Map<string, Question>;
-  attempts: Map<string, AnswerAttempt>;
-  topicMasteries: Map<string, TopicMastery>;
-  streaks: Map<string, UserStreak>;
+interface WorkspaceMeta {
+  url?: string;
 }
 
-const globalStore = globalThis as unknown as { __shit_store?: LocalStore };
-if (!globalStore.__shit_store) {
-  globalStore.__shit_store = {
-    profiles: new Map(),
-    resumes: new Map(),
-    projects: new Map(),
-    projectFiles: new Map(),
-    sessions: new Map(),
-    questions: new Map(),
-    attempts: new Map(),
-    topicMasteries: new Map(),
-    streaks: new Map(),
+interface StoreGlobals {
+  __shit_workspaces?: Map<string, WorkspaceState>;
+  __shit_workspace_meta?: Map<string, WorkspaceMeta>;
+}
+
+const g = globalThis as unknown as StoreGlobals;
+if (!g.__shit_workspaces) g.__shit_workspaces = new Map();
+if (!g.__shit_workspace_meta) g.__shit_workspace_meta = new Map();
+const memoryWorkspaces = g.__shit_workspaces;
+const workspaceMeta = g.__shit_workspace_meta;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function todayKey(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+function id(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+}
+
+function isBlobConfigured(): boolean {
+  // Vercel OIDC is injected in production; static token is not required there.
+  return Boolean(
+    process.env.BLOB_READ_WRITE_TOKEN ||
+    (process.env.VERCEL && process.env.BLOB_STORE_ID)
+  );
+}
+
+function workspacePath(userId: string): string {
+  const safe = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'user';
+  return `${BLOB_PREFIX}/${safe}.json`;
+}
+
+function localWorkspacePath(userId: string): string {
+  const safe = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'user';
+  return path.join(LOCAL_ROOT, `${safe}.json`);
+}
+
+function defaultStreak(userId: string): UserStreak {
+  return {
+    id: `streak-${userId}`,
+    user_id: userId,
+    current_streak: 0,
+    longest_streak: 0,
+    last_activity_date: null,
+    updated_at: nowIso(),
   };
+}
 
-  // Seed default demonstration user profile and project for instant testing
-  const demoUserId = 'demo-user-id';
-  globalStore.__shit_store.profiles.set(demoUserId, {
-    id: demoUserId,
-    full_name: 'Alex Mercer',
-    avatar_url: '',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+function defaultProfile(userId: string, partial?: Partial<Profile>): Profile {
+  const now = nowIso();
+  return {
+    id: userId,
+    full_name: partial?.full_name?.trim() || (userId.startsWith('demo-') ? 'Demo Candidate' : 'Candidate'),
+    email: partial?.email,
+    avatar_url: partial?.avatar_url || '',
+    created_at: partial?.created_at || now,
+    updated_at: now,
+  };
+}
+
+function emptyWorkspace(userId: string, profile?: Partial<Profile>): WorkspaceState {
+  const now = nowIso();
+  return {
+    version: WORKSPACE_VERSION,
+    profile: defaultProfile(userId, profile),
+    resumes: [],
+    projects: [],
+    files: [],
+    sessions: [],
+    questions: {},
+    attempts: [],
+    topicMasteries: [],
+    streaks: defaultStreak(userId),
+    uploadJobs: [],
+    daily_stats: {},
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+async function ensureLocalDir(): Promise<void> {
+  await fs.mkdir(LOCAL_ROOT, { recursive: true });
+}
+
+function normalizeWorkspace(raw: WorkspaceState | null | undefined, userId: string): WorkspaceState {
+  if (!raw || typeof raw !== 'object') return emptyWorkspace(userId);
+  const base = emptyWorkspace(userId, raw.profile);
+  return {
+    ...base,
+    ...raw,
+    version: WORKSPACE_VERSION,
+    profile: { ...base.profile, ...(raw.profile || {}), id: userId },
+    resumes: Array.isArray(raw.resumes) ? raw.resumes : [],
+    projects: Array.isArray(raw.projects) ? raw.projects : [],
+    files: Array.isArray(raw.files) ? raw.files : [],
+    sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+    questions: raw.questions && typeof raw.questions === 'object' ? raw.questions : {},
+    attempts: Array.isArray(raw.attempts) ? raw.attempts : [],
+    topicMasteries: Array.isArray(raw.topicMasteries) ? raw.topicMasteries : [],
+    streaks: raw.streaks ? { ...base.streaks, ...raw.streaks, user_id: userId } : base.streaks,
+    uploadJobs: Array.isArray(raw.uploadJobs) ? raw.uploadJobs : [],
+    daily_stats: raw.daily_stats && typeof raw.daily_stats === 'object' ? raw.daily_stats : {},
+    created_at: raw.created_at || base.created_at,
+    updated_at: raw.updated_at || base.updated_at,
+  };
+}
+async function readBlobWorkspace(pathname: string, userId: string, access: 'private' | 'public'): Promise<{ state: WorkspaceState; url: string } | null> {
+  const result = await get(pathname, {
+    access,
+    useCache: false,
+    ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
   });
+  if (!result || result.statusCode !== 200 || !result.stream) return null;
+  const text = await new Response(result.stream).text();
+  const parsed = JSON.parse(text) as WorkspaceState;
+  return { state: normalizeWorkspace(parsed, userId), url: result.blob.url };
+}
 
-  globalStore.__shit_store.streaks.set(demoUserId, {
-    id: 'streak-1',
-    user_id: demoUserId,
-    current_streak: 3,
-    longest_streak: 5,
-    last_activity_date: new Date().toISOString().split('T')[0],
-    updated_at: new Date().toISOString(),
+async function readWorkspaceFromBlob(userId: string): Promise<WorkspaceState | null> {
+  if (!isBlobConfigured()) return null;
+  const pathname = workspacePath(userId);
+  // Workspaces contain private resume text and answers: always prefer private blob reads.
+  // Check legacy public path in parallel so new users do not pay two sequential round trips,
+  // while pre-existing public workspaces are still loaded without losing user data.
+  const [privateSettled, legacySettled] = await Promise.allSettled([
+    readBlobWorkspace(pathname, userId, 'private'),
+    readBlobWorkspace(pathname, userId, 'public'),
+  ]);
+  const result =
+    (privateSettled.status === 'fulfilled' ? privateSettled.value : null) ||
+    (legacySettled.status === 'fulfilled' ? legacySettled.value : null);
+  if (!result) return null;
+  workspaceMeta.set(userId, { url: result.url });
+  return result.state;
+}
+
+async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Promise<void> {
+  if (!isBlobConfigured()) return;
+  const pathname = workspacePath(userId);
+  const body = JSON.stringify(state);
+  const result = await put(pathname, body, {
+    access: 'private',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: 'application/json; charset=utf-8',
+    cacheControlMaxAge: 0,
+    ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
   });
+  workspaceMeta.set(userId, { url: result.url });
+}
 
-  const demoProjectId = 'project-demo-1';
-  globalStore.__shit_store.projects.set(demoProjectId, {
-    id: demoProjectId,
-    user_id: demoUserId,
-    title: 'High-Throughput Distributed Telemetry Engine',
-    category: 'Distributed Systems',
-    description:
-      'Real-time telemetry and streaming metrics pipeline processing 420K+ events/sec with sub-50ms query latency.',
-    technologies: ['TypeScript', 'Go', 'Kafka', 'PostgreSQL', 'Redis', 'Docker'],
-    extracted_content: {
-      problem_statement:
-        'Ingesting and indexing massive high-velocity IoT telemetry without dropping packets during network partitions.',
-      objective:
-        'Build fault-tolerant ingestion pipeline with predictable latency and real-time visualization.',
-      technical_stack: ['Go', 'Kafka', 'PostgreSQL', 'Docker'],
-      tools_used: ['Grafana', 'Prometheus', 'Redis', 'Docker'],
-      methodologies: ['Event-Driven Architecture', 'Continuous Integration', 'Load Testing'],
-      implementation_details: [
-        'Implemented partitioned Kafka consumers with auto-scaling consumer groups.',
-        'Structured transactional time-series hyper-tables in PostgreSQL with automated chunk pruning.',
-        'Integrated sliding-window caching in Redis to serve dashboard queries under 15ms.',
-      ],
-      important_concepts: [
-        'At-least-once Delivery',
-        'Sliding Window Aggregation',
-        'WAL Contention',
-        'Partition Rebalancing',
-      ],
-      quantitative_claims: [
-        '420K+ events/sec peak ingestion',
-        'Sub-50ms p99 query latency',
-        '99.95% cluster availability',
-      ],
-      numerical_values: ['420K+', '50ms', '99.95%'],
-      results: ['Sustained 3x traffic spikes without consumer lag accumulation.'],
-      assumptions: ['Clients produce JSON/Protobuf payloads with monotonic timestamps.'],
-      interview_topics: [
-        'Handling Kafka consumer rebalances',
-        'Database write amplification',
-        'Redis eviction policies',
-      ],
-    },
-    project_metadata: {
-      associated_file_names: ['telemetry_architecture_spec.pdf'],
-    },
-    current_difficulty: 2,
-    created_at: '2026-11-15T12:18:54.820Z',
-    updated_at: '2026-11-18T12:18:54.820Z',
-    questions_attempted: 0,
-    accuracy_rate: 0,
-    last_practiced_at: null,
+async function readWorkspaceFromDisk(userId: string): Promise<WorkspaceState | null> {
+  try {
+    const raw = await fs.readFile(localWorkspacePath(userId), 'utf8');
+    return normalizeWorkspace(JSON.parse(raw) as WorkspaceState, userId);
+  } catch {
+    return null;
+  }
+}
+
+async function writeWorkspaceToDisk(userId: string, state: WorkspaceState): Promise<void> {
+  await ensureLocalDir();
+  const file = localWorkspacePath(userId);
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(state), 'utf8');
+  await fs.rename(tmp, file);
+}
+
+async function readWorkspaceFromFirestoreLegacy(userId: string): Promise<WorkspaceState | null> {
+  const db = getAdminFirestore();
+  if (!db) return null;
+  try {
+    const userRef = db.collection('users').doc(userId);
+    const [profileSnap, resumesSnap, projectsSnap, streakSnap] = await Promise.all([
+      userRef.get(),
+      userRef.collection('resumes').get(),
+      userRef.collection('projects').get(),
+      userRef.collection('streaks').doc('current').get(),
+    ]);
+    if (!profileSnap.exists && resumesSnap.empty && projectsSnap.empty) return null;
+
+    const state = emptyWorkspace(userId, profileSnap.exists ? (profileSnap.data() as Partial<Profile>) : undefined);
+    state.resumes = resumesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Resume, 'id'>) }));
+    state.projects = projectsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Project, 'id'>) }));
+    if (streakSnap.exists) state.streaks = { ...state.streaks, ...(streakSnap.data() as UserStreak), user_id: userId };
+
+    // Best-effort load of nested subcollections (sessions/questions/attempts/topicMastery).
+    for (const project of state.projects) {
+      const projectRef = userRef.collection('projects').doc(project.id);
+      const [sessionsSnap, questionsSnap, attemptsSnap, tmSnap] = await Promise.all([
+        projectRef.collection('sessions').get(),
+        projectRef.collection('questions').get(),
+        projectRef.collection('attempts').get(),
+        projectRef.collection('topicMastery').get(),
+      ]);
+      for (const d of sessionsSnap.docs) state.sessions.push({ id: d.id, ...(d.data() as Omit<PracticeSession, 'id'>) });
+      for (const d of questionsSnap.docs) {
+        const q = { id: d.id, ...(d.data() as Omit<Question, 'id'>) } as Question;
+        state.questions[q.id] = q;
+      }
+      for (const d of attemptsSnap.docs) state.attempts.push({ id: d.id, ...(d.data() as Omit<AnswerAttempt, 'id'>) });
+      for (const d of tmSnap.docs) state.topicMasteries.push({ id: d.id, ...(d.data() as Omit<TopicMastery, 'id'>) });
+    }
+    state.updated_at = nowIso();
+    return normalizeWorkspace(state, userId);
+  } catch (err) {
+    console.warn('[workspace] Firestore legacy read failed:', err);
+    return null;
+  }
+}
+
+async function loadWorkspace(userId: string): Promise<WorkspaceState> {
+  const mem = memoryWorkspaces.get(userId);
+  if (mem) return normalizeWorkspace(mem, userId);
+
+  const fromBlob = await readWorkspaceFromBlob(userId);
+  if (fromBlob) {
+    memoryWorkspaces.set(userId, fromBlob);
+    return fromBlob;
+  }
+
+  const fromFirestore = await readWorkspaceFromFirestoreLegacy(userId);
+  if (fromFirestore) {
+    memoryWorkspaces.set(userId, fromFirestore);
+    // Persist imported state to durable blob so future reads don't depend on Firestore.
+    await writeWorkspace(userId, fromFirestore);
+    return fromFirestore;
+  }
+
+  const fromDisk = await readWorkspaceFromDisk(userId);
+  if (fromDisk) {
+    memoryWorkspaces.set(userId, fromDisk);
+    return fromDisk;
+  }
+
+  const fresh = emptyWorkspace(userId);
+  memoryWorkspaces.set(userId, fresh);
+  // Don't eagerly create blob files for unknown users; first real mutation will persist.
+  return fresh;
+}
+
+async function writeWorkspace(userId: string, state: WorkspaceState): Promise<void> {
+  state.updated_at = nowIso();
+  memoryWorkspaces.set(userId, state);
+  if (isBlobConfigured()) {
+    await writeWorkspaceToBlob(userId, state);
+  } else {
+    await writeWorkspaceToDisk(userId, state);
+  }
+}
+
+async function mutateWorkspace<T>(
+  userId: string,
+  mutator: (state: WorkspaceState) => T | Promise<T>
+): Promise<T> {
+  // Serialize mutations per user within this runtime instance.
+  const key = `__shit_lock_${userId}`;
+  const locks = (globalThis as unknown as Record<string, Promise<unknown>>);
+  const prev = (locks[key] as Promise<void> | undefined) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  locks[key] = prev.then(() => current);
+  await prev.catch(() => undefined);
+  try {
+    const state = await loadWorkspace(userId);
+    const result = await mutator(state);
+    await writeWorkspace(userId, state);
+    return result;
+  } finally {
+    release();
+    if (locks[key] === current) delete locks[key];
+  }
+}
+function getSessionQuestions(state: WorkspaceState, sessionId: string): Question[] {
+  return Object.values(state.questions)
+    .filter((q) => q.session_id === sessionId)
+    .sort((a, b) => a.order_index - b.order_index);
+}
+
+function getProjectAttempts(state: WorkspaceState, projectId: string): AnswerAttempt[] {
+  return state.attempts.filter((a) => a.project_id === projectId);
+}
+
+function getSessionAttempts(state: WorkspaceState, sessionId: string): AnswerAttempt[] {
+  return state.attempts.filter((a) => a.session_id === sessionId);
+}
+
+function computeProjectStats(state: WorkspaceState, project: Project): Project {
+  const attempts = getProjectAttempts(state, project.id);
+  const questionsAttempted = attempts.length;
+  const correctCount = attempts.filter((a) => a.is_correct).length;
+  const accuracyRate = questionsAttempted > 0 ? Math.round((correctCount / questionsAttempted) * 100) : 0;
+  const averageScore =
+    questionsAttempted > 0
+      ? Math.round(attempts.reduce((sum, a) => sum + (typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0), 0) / questionsAttempted)
+      : 0;
+  const last = [...attempts].sort((a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime())[0];
+  const topicCount = new Set(getProjectTopics(project)).size;
+  return {
+    ...project,
+    questions_attempted: questionsAttempted,
+    accuracy_rate: accuracyRate,
+    average_score: averageScore,
+    last_practiced_at: last?.answered_at || null,
+    topic_count: topicCount,
+  };
+}
+
+function findUnansweredQuestions(state: WorkspaceState, sessionId: string): Question[] {
+  const answered = new Set(getSessionAttempts(state, sessionId).map((a) => a.question_id));
+  return getSessionQuestions(state, sessionId).filter((q) => !answered.has(q.id));
+}
+
+function chooseTargetTopic(
+  project: Project,
+  masteries: TopicMastery[],
+  mode: InterviewMode,
+  selectedTopic?: string | null
+): string {
+  const topics = getProjectTopics(project);
+  if (selectedTopic && topics.some((t) => t.toLowerCase() === selectedTopic.toLowerCase())) {
+    return topics.find((t) => t.toLowerCase() === selectedTopic.toLowerCase()) || selectedTopic;
+  }
+  if (mode === 'weakness_hunter') {
+    return pickWeakTopics(masteries, project, 6)[0] || topics[0] || project.title;
+  }
+  if (masteries.length > 0) {
+    const byTopic = [...masteries]
+      .filter((m) => m.project_id === project.id)
+      .sort((a, b) => {
+        const aPri = (a.remediation?.active ? -50 : 0) + a.mastery_score;
+        const bPri = (b.remediation?.active ? -50 : 0) + b.mastery_score;
+        return aPri - bPri;
+      });
+    if (byTopic[0]) return byTopic[0].topic;
+  }
+  return topics[0] || `${project.title} Architecture`;
+}
+
+function pickDifficultyForTopic(
+  state: WorkspaceState,
+  project: Project,
+  topic: string,
+  mode: InterviewMode,
+  config: InterviewModeConfig,
+  manualLevel?: number | null
+): number {
+  if (typeof manualLevel === 'number' && Number.isFinite(manualLevel)) {
+    return Math.max(1, Math.min(5, Math.round(manualLevel)));
+  }
+  const existing = state.topicMasteries.find((m) => m.project_id === project.id && m.topic.toLowerCase() === topic.toLowerCase());
+  if (existing) return Math.max(1, Math.min(5, existing.current_difficulty || 1));
+  if (config.starts_at_level === 'analytical') return Math.max(3, Math.min(5, project.current_difficulty || 3));
+  return Math.max(1, Math.min(5, project.current_difficulty || 1));
+}
+
+function buildFallbackForTopic(params: {
+  state: WorkspaceState;
+  project: Project;
+  session: PracticeSession;
+  topic: string;
+  difficulty: number;
+  orderIndex: number;
+  phase: MockPhase | null;
+  previousAttempt?: { question: Question; attempt: AnswerAttempt } | null;
+}): Question {
+  const { state, project, session, topic, difficulty, orderIndex, phase, previousAttempt } = params;
+  const history = Object.values(state.questions)
+    .filter((q) => q.project_id === project.id)
+    .map((q) => q.question_text);
+  const recentAttempts = getSessionAttempts(state, session.id).slice(-5);
+  const draft = buildFallbackQuestion({
+    project,
+    mode: session.mode || 'adaptive',
+    questionIndex: orderIndex - 1,
+    totalQuestions: session.question_limit || 10,
+    targetTopic: topic,
+    targetDifficulty: difficulty,
+    phase,
+    previousAttempt: previousAttempt
+      ? {
+          question: previousAttempt.question,
+          response: previousAttempt.attempt.response || { selected_option: previousAttempt.attempt.selected_option || undefined },
+          evaluation: previousAttempt.attempt.evaluation || {
+            score: previousAttempt.attempt.score ?? (previousAttempt.attempt.is_correct ? 100 : 0),
+            is_correct: previousAttempt.attempt.is_correct,
+            verdict: previousAttempt.attempt.is_correct ? 'strong' : 'incorrect',
+            dimension_scores: {
+              technical_correctness: previousAttempt.attempt.is_correct ? 100 : 0,
+              conceptual_understanding: previousAttempt.attempt.is_correct ? 90 : 20,
+              depth: previousAttempt.attempt.is_correct ? 80 : 10,
+              practical_applicability: previousAttempt.attempt.is_correct ? 85 : 10,
+              quantitative_accuracy: previousAttempt.attempt.is_correct ? 90 : 20,
+              reasoning_quality: previousAttempt.attempt.is_correct ? 85 : 10,
+              completeness: previousAttempt.attempt.is_correct ? 90 : 10,
+              clarity: previousAttempt.attempt.is_correct ? 90 : 40,
+            },
+            correct_points: [],
+            missing_concepts: [],
+            incorrect_points: [],
+            ideal_answer: previousAttempt.question.explanation,
+            concept_to_revise: previousAttempt.question.topic,
+            next_recommended_question: '',
+            evaluation_source: 'deterministic_fallback',
+            rubric_version: 'v2.0',
+            evaluated_at: nowIso(),
+          },
+        }
+      : null,
+    history,
+    recentAttempts,
+    coveredClaims: session.covered_claims || [],
+    followUpDepth: session.follow_up_depth || 0,
+    parentQuestionId: previousAttempt?.question.id || null,
+    seed: `${session.id}:${orderIndex}:${topic}:${difficulty}`,
+  });
+  return draftToQuestion(draft, {
+    id: id('q'),
+    userId: session.user_id,
+    projectId: session.project_id,
+    sessionId: session.id,
+    orderIndex,
   });
 }
 
-const store = globalStore.__shit_store!;
-
-// ============================================================================
-// FIRESTORE & DATA REPOSITORY
-// Implements users/{uid} Firestore collection hierarchy
-// ============================================================================
-
+function capArray<T>(arr: T[], max: number): T[] {
+  if (arr.length <= max) return arr;
+  return arr.slice(arr.length - max);
+}
 export class DataRepository {
-  /**
-   * Retrieves or initializes user profile from Firestore or local store
-   */
+  static async getResumes(userId: string): Promise<Resume[]> {
+    const state = await loadWorkspace(userId);
+    return state.resumes
+      .filter((r) => r.user_id === userId)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .map((r) => ({
+        ...r,
+        // Never send full resume text to the browser; metadata is enough for the dashboard.
+        extracted_text: '',
+      }));
+  }
+
   static async getUserProfile(userId: string): Promise<Profile> {
-    const db = getAdminFirestore();
-    if (db) {
-      try {
-        const docRef = db.collection('users').doc(userId);
-        const snap = await docRef.get();
-        if (snap.exists) {
-          return { id: userId, ...(snap.data() as Omit<Profile, 'id'>) };
-        }
-      } catch (err) {
-        console.warn('[Firestore] getUserProfile error:', err);
-      }
-    }
-
-    let profile = store.profiles.get(userId);
-    if (!profile) {
-      profile = {
-        id: userId,
-        full_name: 'Developer',
-        avatar_url: '',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      store.profiles.set(userId, profile);
-    }
-    return profile;
+    const state = await loadWorkspace(userId);
+    return state.profile;
   }
 
-  /**
-   * Upserts user profile in Firestore and local store
-   */
   static async upsertUserProfile(userId: string, data: Partial<Profile>): Promise<Profile> {
-    const db = getAdminFirestore();
-    const now = new Date().toISOString();
-    const updated: Profile = {
-      id: userId,
-      full_name: data.full_name || 'Developer',
-      avatar_url: data.avatar_url || '',
-      created_at: data.created_at || now,
-      updated_at: now,
-    };
-
-    if (db) {
-      try {
-        await db.collection('users').doc(userId).set(updated, { merge: true });
-      } catch (err) {
-        console.warn('[Firestore] upsertUserProfile error:', err);
-      }
-    }
-
-    store.profiles.set(userId, updated);
-    return updated;
+    return mutateWorkspace(userId, (state) => {
+      const now = nowIso();
+      state.profile = {
+        ...state.profile,
+        ...data,
+        id: userId,
+        full_name: (data.full_name || state.profile.full_name || 'Candidate').trim(),
+        email: data.email ?? state.profile.email,
+        avatar_url: data.avatar_url ?? state.profile.avatar_url ?? '',
+        created_at: state.profile.created_at || now,
+        updated_at: now,
+      };
+      return state.profile;
+    });
   }
 
-  /**
-   * Saves parsed resume, created projects, and maps supporting files.
-   * Free-tier compliant: saves extracted text & structure in Firestore (no paid blob storage).
-   */
   static async saveResumeAndProjects(
     userId: string,
     resumeData: { fileName: string; text: string; storagePath: string },
-    analysis: AIResumeAnalysisResult,
+    analysis: AIResumeAnalysisResult | { projects: GroundedProjectDraft[]; analysis_source?: string },
     files: Array<{ fileName: string; text: string; storagePath: string; fileType: string }>
   ): Promise<{ resumeId: string; projectIds: string[] }> {
-    const resumeId = `resume-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const now = new Date().toISOString();
-
-    const resumeRecord: Resume = {
-      id: resumeId,
-      user_id: userId,
-      file_name: resumeData.fileName,
-      storage_path: resumeData.storagePath,
-      extracted_text: resumeData.text.slice(0, 50000),
-      analysis_status: 'completed',
-      created_at: now,
-    };
-
-    // Store in local store
-    store.resumes.set(resumeId, resumeRecord);
-
-    const projectIds: string[] = [];
-    const projectRecords: Project[] = [];
-
-    for (const p of analysis.projects) {
-      const projectId = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      projectIds.push(projectId);
-
-      const projectRecord: Project = {
-        id: projectId,
+    return mutateWorkspace(userId, (state) => {
+      const createdAt = nowIso();
+      const resumeId = id('resume');
+      const resumeRecord: Resume = {
+        id: resumeId,
         user_id: userId,
-        resume_id: resumeId,
-        title: p.title || 'Technical Project',
-        category: p.category || 'Software Engineering',
-        description: p.description || '',
-        technologies: p.technologies || [],
-        extracted_content: {
-          problem_statement: p.problem_statement,
-          objective: p.objective,
-          technical_stack: p.technologies,
-          tools_used: p.tools_used,
-          methodologies: p.methodologies,
-          implementation_details: p.implementation_details,
-          important_concepts: p.important_concepts,
-          quantitative_claims: p.quantitative_claims,
-          numerical_values: p.numerical_values,
-          results: p.results,
-          assumptions: p.assumptions,
-          interview_topics: p.interview_topics,
-        },
-        project_metadata: {
-          associated_file_names: p.associated_file_names || [],
+        file_name: resumeData.fileName,
+        storage_path: resumeData.storagePath,
+        extracted_text: resumeData.text.slice(0, 50000),
+        analysis_status: 'completed',
+        created_at: createdAt,
+      };
+      state.resumes.unshift(resumeRecord);
+
+      const rawProjects = Array.isArray((analysis as { projects?: unknown[] }).projects) ? ((analysis as { projects: unknown[] }).projects) : [];
+      const projectIds: string[] = [];
+
+      for (const raw of rawProjects as Array<Record<string, unknown>>) {
+        const p = raw as unknown as GroundedProjectDraft & Record<string, unknown>;
+        const projectId = id('proj');
+        projectIds.push(projectId);
+        const metadata: Project['project_metadata'] = ((p as { metadata?: Project['project_metadata'] }).metadata as Project['project_metadata'] | undefined) || ({
+          raw_bullet_points: p.implementation_details || [],
+          associated_file_names: ((p as Record<string, unknown>).associated_file_names as string[] | undefined) || [],
           explicit_resume_claims: p.quantitative_claims || [],
-        },
-        current_difficulty: 1,
-        created_at: now,
-        updated_at: now,
-      };
-
-      projectRecords.push(projectRecord);
-      store.projects.set(projectId, projectRecord);
-
-      // Save matching project files
-      for (const f of files) {
-        const fileId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const isAssociated = p.associated_file_names?.includes(f.fileName);
-        store.projectFiles.set(fileId, {
-          id: fileId,
+          supported_by_docs: [],
+          inferred_by_ai: [],
+          unverified_points: [],
+          claim_assessments: (((p as Record<string, unknown>).claim_assessments as unknown[]) || []) as unknown as Project['project_metadata']['claim_assessments'],
+          document_excerpts: [],
+          analysis_source: (analysis as { analysis_source?: string }).analysis_source,
+        } as Project['project_metadata']);
+        const project: Project = {
+          id: projectId,
           user_id: userId,
-          project_id: isAssociated ? projectId : null,
-          file_name: f.fileName,
-          storage_path: f.storagePath,
-          extracted_text: f.text.slice(0, 20000),
-          file_type: f.fileType,
-          created_at: now,
-        });
-      }
-    }
+          resume_id: resumeId,
+          title: p.title || 'Technical Project',
+          category: p.category || 'Software Engineering',
+          description: p.description || '',
+          technologies: Array.isArray(p.technologies) ? p.technologies : [],
+          extracted_content: p.problem_statement !== undefined || p.technical_stack !== undefined
+            ? {
+                problem_statement: p.problem_statement,
+                objective: p.objective,
+                technical_stack: (p.technical_stack as string[] | undefined) || p.technologies || [],
+                tools_used: p.tools_used || [],
+                methodologies: p.methodologies || [],
+                implementation_details: p.implementation_details || [],
+                important_concepts: p.important_concepts || [],
+                quantitative_claims: p.quantitative_claims || [],
+                numerical_values: p.numerical_values || [],
+                results: p.results || [],
+                assumptions: p.assumptions || [],
+                interview_topics: p.interview_topics || [],
+                knowledge_areas: p.important_concepts || [],
+              }
+            : toExtractedContent(p as GroundedProjectDraft),
+          project_metadata: metadata,
+          current_difficulty: 1,
+          created_at: createdAt,
+          updated_at: createdAt,
+        };
+        state.projects.unshift(project);
 
-    // Persist to Cloud Firestore: users/{uid}/resumes/{resumeId} & users/{uid}/projects/{projectId}
-    const db = getAdminFirestore();
-    if (db) {
-      try {
-        const batch = db.batch();
-
-        // 1. Save Resume
-        const resumeRef = db.collection('users').doc(userId).collection('resumes').doc(resumeId);
-        batch.set(resumeRef, resumeRecord);
-
-        // 2. Save Projects
-        for (const proj of projectRecords) {
-          const projRef = db.collection('users').doc(userId).collection('projects').doc(proj.id);
-          batch.set(projRef, proj);
+        for (const f of files) {
+          const associated = ((metadata as { associated_file_names?: string[] }).associated_file_names || []).includes(f.fileName);
+          state.files.unshift({
+            id: id('file'),
+            user_id: userId,
+            project_id: associated ? projectId : null,
+            file_name: f.fileName,
+            storage_path: f.storagePath,
+            extracted_text: (f.text || '').slice(0, 20000),
+            file_type: f.fileType,
+            created_at: createdAt,
+          });
         }
-
-        await batch.commit();
-      } catch (err) {
-        console.warn('[Firestore] Error saving resume and projects:', err);
       }
-    }
 
-    return { resumeId, projectIds };
+      state.resumes = capArray(state.resumes, 20);
+      state.projects = capArray(state.projects, 60);
+      state.files = capArray(state.files, 300);
+      return { resumeId, projectIds };
+    });
   }
 
-  /**
-   * Retrieves all projects for a user with calculated statistics
-   */
   static async getProjects(userId: string): Promise<Project[]> {
-    const db = getAdminFirestore();
-    const list: Project[] = [];
-
-    if (db) {
-      try {
-        const snap = await db.collection('users').doc(userId).collection('projects').get();
-        if (!snap.empty) {
-          for (const doc of snap.docs) {
-            const data = doc.data() as Project;
-            list.push({ ...data, id: doc.id });
-          }
-        }
-      } catch (err) {
-        console.warn('[Firestore] getProjects error:', err);
-      }
-    }
-
-    // If Firestore returned items, compute stats and return
-    if (list.length > 0) {
-      for (let i = 0; i < list.length; i++) {
-        const proj = list[i];
-        const attempts = Array.from(store.attempts.values()).filter(
-          (a) => a.user_id === userId && a.project_id === proj.id
-        );
-        const questionsAttempted = attempts.length;
-        const correctCount = attempts.filter((a) => a.is_correct).length;
-        const accuracyRate = questionsAttempted > 0 ? Math.round((correctCount / questionsAttempted) * 100) : 0;
-        const lastAttempt = attempts.sort(
-          (a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime()
-        )[0];
-
-        list[i] = {
-          ...proj,
-          questions_attempted: questionsAttempted,
-          accuracy_rate: accuracyRate,
-          last_practiced_at: lastAttempt ? lastAttempt.answered_at : null,
-        };
-      }
-      return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-    }
-
-    // Fallback: Query in-memory store
-    for (const project of store.projects.values()) {
-      if (project.user_id === userId) {
-        const attempts = Array.from(store.attempts.values()).filter(
-          (a) => a.user_id === userId && a.project_id === project.id
-        );
-        const questionsAttempted = attempts.length;
-        const correctCount = attempts.filter((a) => a.is_correct).length;
-        const accuracyRate = questionsAttempted > 0 ? Math.round((correctCount / questionsAttempted) * 100) : 0;
-        const lastAttempt = attempts.sort(
-          (a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime()
-        )[0];
-
-        list.push({
-          ...project,
-          questions_attempted: questionsAttempted,
-          accuracy_rate: accuracyRate,
-          last_practiced_at: lastAttempt ? lastAttempt.answered_at : null,
-        });
-      }
-    }
-
-    return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const state = await loadWorkspace(userId);
+    return state.projects
+      .filter((p) => p.user_id === userId)
+      .map((p) => computeProjectStats(state, p))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
 
-  /**
-   * Retrieves a single project by ID for a user
-   */
   static async getProjectById(userId: string, projectId: string): Promise<Project | null> {
-    const db = getAdminFirestore();
-    let project: Project | undefined;
-
-    if (db) {
-      try {
-        const docRef = db.collection('users').doc(userId).collection('projects').doc(projectId);
-        const snap = await docRef.get();
-        if (snap.exists) {
-          project = { id: projectId, ...(snap.data() as Omit<Project, 'id'>) };
-        }
-      } catch (err) {
-        console.warn('[Firestore] getProjectById error:', err);
-      }
-    }
-
-    if (!project) {
-      project = store.projects.get(projectId);
-    }
-
-    if (!project || project.user_id !== userId) {
-      return null;
-    }
-
-    const attempts = Array.from(store.attempts.values()).filter(
-      (a) => a.user_id === userId && a.project_id === project!.id
-    );
-
-    const questionsAttempted = attempts.length;
-    const correctCount = attempts.filter((a) => a.is_correct).length;
-    const accuracyRate = questionsAttempted > 0 ? Math.round((correctCount / questionsAttempted) * 100) : 0;
-    const lastAttempt = attempts.sort(
-      (a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime()
-    )[0];
-
-    return {
-      ...project,
-      questions_attempted: questionsAttempted,
-      accuracy_rate: accuracyRate,
-      last_practiced_at: lastAttempt ? lastAttempt.answered_at : null,
-    };
+    const state = await loadWorkspace(userId);
+    const project = state.projects.find((p) => p.id === projectId && p.user_id === userId);
+    return project ? computeProjectStats(state, project) : null;
   }
 
-  /**
-   * Retrieves or generates the active practice session and 10-question batch for ONE project
-   */
-  static async getOrCreatePracticeSession(
+  static async getTopicMasteryForProject(userId: string, projectId: string): Promise<TopicMastery[]> {
+    const state = await loadWorkspace(userId);
+    return state.topicMasteries.filter((m) => m.user_id === userId && m.project_id === projectId);
+  }
+
+  static async getWorkspaceSummary(userId: string): Promise<{
+    profile: Profile;
+    projects: Project[];
+    streak: UserStreak;
+    masteries: TopicMastery[];
+    recentAttempts: AnswerAttempt[];
+  }> {
+    const state = await loadWorkspace(userId);
+    const projects = state.projects.filter((p) => p.user_id === userId).map((p) => computeProjectStats(state, p));
+    const masteries = state.topicMasteries.filter((m) => m.user_id === userId);
+    const recentAttempts = state.attempts
+      .filter((a) => a.user_id === userId)
+      .sort((a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime())
+      .slice(0, 20);
+    return { profile: state.profile, projects, streak: state.streaks, masteries, recentAttempts };
+  }
+    static async getOrCreatePracticeSession(
     userId: string,
-    projectId: string
-  ): Promise<{ session: PracticeSession; questions: Question[] }> {
-    const project = await this.getProjectById(userId, projectId);
-    if (!project) {
-      throw new Error('Project not found or unauthorized');
-    }
+    projectId: string,
+    options: { mode?: InterviewMode; manualLevel?: number | null; topic?: string | null; questionLimit?: number } = {}
+  ): Promise<{ session: PracticeSession; questions: Question[]; resumed: boolean }> {
+    const requestedMode = options.mode || 'adaptive';
+    const config = getModeConfig(requestedMode);
 
-    // Look for active session with uncompleted questions
-    let session: PracticeSession | undefined;
-    for (const s of store.sessions.values()) {
-      if (s.user_id === userId && s.project_id === projectId && s.status === 'active') {
-        session = s;
-        break;
+    // 1) Reuse existing active session if it still has unanswered questions.
+    const state = await loadWorkspace(userId);
+    const project = state.projects.find((p) => p.id === projectId && p.user_id === userId);
+    if (!project) throw new Error('Project not found');
+
+    const existing = [...state.sessions]
+      .filter((s) => s.user_id === userId && s.project_id === projectId && s.status === 'active')
+      .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())[0];
+    if (existing) {
+      const unanswered = findUnansweredQuestions(state, existing.id);
+      if (unanswered.length > 0) {
+        return { session: existing, questions: getSessionQuestions(state, existing.id), resumed: true };
       }
-    }
-
-    let existingQuestions: Question[] = [];
-    if (session) {
-      existingQuestions = Array.from(store.questions.values())
-        .filter((q) => q.session_id === session!.id)
-        .sort((a, b) => a.order_index - b.order_index);
-    }
-
-    // Check unanswered questions
-    const answeredQuestionIds = new Set(
-      Array.from(store.attempts.values())
-        .filter((a) => a.session_id === session?.id)
-        .map((a) => a.question_id)
-    );
-
-    const remainingQuestions = existingQuestions.filter((q) => !answeredQuestionIds.has(q.id));
-
-    if (!session || remainingQuestions.length === 0) {
-      const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const batchNumber = (session?.batch_number || 0) + 1;
-      const now = new Date().toISOString();
-
-      session = {
-        id: sessionId,
-        user_id: userId,
-        project_id: projectId,
-        status: 'active',
-        batch_number: batchNumber,
-        questions_attempted: 0,
-        correct_answers: 0,
-        started_at: now,
-      };
-      store.sessions.set(sessionId, session);
-
-      // Collect topic masteries and question history for adaptation
-      const topicMasteries = await this.getTopicMasteryForProject(userId, projectId);
-      const historyQuestions = Array.from(store.questions.values())
-        .filter((q) => q.project_id === projectId)
-        .map((q) => q.question_text);
-
-      // Generate exactly 10 questions for this project via OpenRouter or fallback
-      const rawBatch = await generateQuestionBatch({
-        project,
-        existingQuestionsHistory: historyQuestions,
-        topicMasteries,
-        targetDifficulty: project.current_difficulty || 1,
+      await mutateWorkspace(userId, (s) => {
+        const live = s.sessions.find((x) => x.id === existing.id);
+        if (live) { live.status = 'completed'; live.completed_at = live.completed_at || nowIso(); }
+        return null;
       });
+    }
 
-      const batchQuestions: Question[] = [];
-      for (let i = 0; i < rawBatch.length; i++) {
-        const raw = rawBatch[i];
-        const qId = `q-${sessionId}-${i + 1}`;
-        const question: Question = {
-          ...raw,
-          id: qId,
-          user_id: userId,
-          project_id: projectId,
-          session_id: sessionId,
-          order_index: i + 1,
-          created_at: now,
-        };
-        store.questions.set(qId, question);
-        batchQuestions.push(question);
+    // 2) Build question plans.
+    const questionLimit = Math.max(5, Math.min(15, options.questionLimit || config.question_count));
+    const manualLevel = typeof options.manualLevel === 'number' ? Math.max(1, Math.min(5, Math.round(options.manualLevel))) : null;
+    const masteries = state.topicMasteries.filter((m) => m.user_id === userId && m.project_id === projectId);
+    const plans: Array<{ topic: string; difficulty: number; phase: MockPhase | null; orderIndex: number }> = [];
+    const usedTopics: string[] = [];
+    for (let i = 0; i < questionLimit; i++) {
+      const topic = chooseTargetTopic(project, masteries, requestedMode, i === 0 ? options.topic || null : null);
+      let chosenTopic = topic;
+      if (usedTopics.filter((t) => t === topic).length >= 2) {
+        const alternatives = getProjectTopics(project).filter((t) => !usedTopics.includes(t));
+        chosenTopic = alternatives[0] || topic;
       }
-
-      // Persist session & questions to Firestore: users/{uid}/projects/{projectId}/sessions & questions
-      const db = getAdminFirestore();
-      if (db) {
-        try {
-          const batch = db.batch();
-          const sessRef = db
-            .collection('users')
-            .doc(userId)
-            .collection('projects')
-            .doc(projectId)
-            .collection('sessions')
-            .doc(sessionId);
-          batch.set(sessRef, session);
-
-          for (const q of batchQuestions) {
-            const qRef = db
-              .collection('users')
-              .doc(userId)
-              .collection('projects')
-              .doc(projectId)
-              .collection('questions')
-              .doc(q.id);
-            batch.set(qRef, q);
-          }
-          await batch.commit();
-        } catch (err) {
-          console.warn('[Firestore] Error saving practice session:', err);
-        }
-      }
-
-      return { session, questions: batchQuestions };
+      usedTopics.push(chosenTopic);
+      const difficulty = pickDifficultyForTopic(state, project, chosenTopic, requestedMode, config, manualLevel);
+      const phase = resolvePhase(requestedMode, i, questionLimit);
+      plans.push({ topic: chosenTopic, difficulty, phase, orderIndex: i + 1 });
     }
 
-    return { session, questions: existingQuestions };
-  }
-
-  /**
-   * Deterministically evaluates an answer, records attempt, updates topic mastery and streaks
-   */
-  static async submitAnswer(
-    userId: string,
-    payload: SubmitAnswerPayload
-  ): Promise<SubmitAnswerResponse> {
-    const question = store.questions.get(payload.question_id);
-    if (!question || question.user_id !== userId) {
-      throw new Error('Question not found or unauthorized');
-    }
-
-    const session = store.sessions.get(payload.session_id);
-    if (!session || session.user_id !== userId) {
-      throw new Error('Session not found or unauthorized');
-    }
-
-    const now = new Date().toISOString();
-
-    // Deterministic check against stored correct option
-    const isCorrect = payload.selected_option === question.correct_option;
-
-    // Record answer attempt
-    const attemptId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const attemptRecord: AnswerAttempt = {
-      id: attemptId,
+    // 3) Generate questions (async, outside lock). Use deterministic fallback per-question on failure.
+    const sessionId = id('sess');
+    const session: PracticeSession = {
+      id: sessionId,
       user_id: userId,
-      project_id: payload.project_id,
-      session_id: payload.session_id,
-      question_id: payload.question_id,
-      selected_option: payload.selected_option,
-      is_correct: isCorrect,
-      difficulty_at_attempt: question.difficulty,
-      topic: question.topic,
-      answered_at: now,
+      project_id: projectId,
+      status: 'active',
+      mode: requestedMode,
+      batch_number: (existing?.batch_number || 0) + 1,
+      question_limit: questionLimit,
+      time_limit_seconds: config.time_limit_seconds,
+      questions_attempted: 0,
+      correct_answers: 0,
+      total_score_sum: 0,
+      started_at: nowIso(),
+      updated_at: nowIso(),
+      current_question_id: null,
+      current_phase: config.phases?.[0] || null,
+      manual_level: manualLevel,
+      selected_topic: options.topic || null,
+      follow_up_depth: 0,
+      covered_claims: [],
+      report: null,
     };
-    store.attempts.set(attemptId, attemptRecord);
 
-    // Update practice session counts
-    session.questions_attempted += 1;
-    if (isCorrect) {
-      session.correct_answers += 1;
+    const history = Object.values(state.questions).filter((q) => q.project_id === projectId).map((q) => q.question_text);
+    const recentAttempts = state.attempts.filter((a) => a.project_id === projectId).slice(-8);
+    const questions: Question[] = [];
+    for (const plan of plans) {
+      try {
+        const draft = await generateQuestion({
+          project,
+          mode: requestedMode,
+          questionIndex: plan.orderIndex - 1,
+          totalQuestions: questionLimit,
+          targetTopic: plan.topic,
+          targetDifficulty: plan.difficulty,
+          phase: plan.phase,
+          history: [...history, ...questions.map((q) => q.question_text)],
+          recentAttempts,
+          seed: `${sessionId}:${plan.orderIndex}:${plan.topic}`,
+        });
+        questions.push(draftToQuestion(draft, {
+          id: id('q'),
+          userId,
+          projectId,
+          sessionId,
+          orderIndex: plan.orderIndex,
+        }));
+      } catch {
+        questions.push(buildFallbackForTopic({
+          state,
+          project,
+          session,
+          topic: plan.topic,
+          difficulty: plan.difficulty,
+          orderIndex: plan.orderIndex,
+          phase: plan.phase,
+        }));
+      }
     }
 
-    // Update topic mastery
-    const topicKey = `${userId}_${payload.project_id}_${question.topic}`;
-    let topicMastery = store.topicMasteries.get(topicKey);
-    if (!topicMastery) {
-      topicMastery = {
-        id: `tm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    session.current_question_id = questions[0]?.id || null;
+
+    // 4) Persist.
+    await mutateWorkspace(userId, (s) => {
+      const liveProject = s.projects.find((p) => p.id === projectId && p.user_id === userId);
+      if (liveProject) {
+        liveProject.updated_at = nowIso();
+        if (manualLevel) liveProject.current_difficulty = Math.max(liveProject.current_difficulty || 1, manualLevel);
+      }
+      s.sessions.unshift(session);
+      s.sessions = capArray(s.sessions, 120);
+      for (const q of questions) s.questions[q.id] = q;
+      return null;
+    });
+
+    return { session, questions, resumed: false };
+  }
+static async submitAnswer(
+    userId: string,
+    payload: SubmitAnswerPayload,
+    hooks?: { onEvaluating?: () => void; onPersisting?: () => void }
+  ): Promise<SubmitAnswerResponse> {
+    const project = await this.getProjectById(userId, payload.project_id);
+    if (!project) throw new Error('Project not found');
+
+    // Evaluate outside the mutation (async/AI) then persist atomically.
+    const preState = await loadWorkspace(userId);
+    const question = preState.questions[payload.question_id];
+    if (!question || question.user_id !== userId) throw new Error('Question not found');
+    const session = preState.sessions.find((s) => s.id === payload.session_id && s.user_id === userId);
+    if (!session) throw new Error('Session not found');
+    const mode = session.mode || 'adaptive';
+    const config = getModeConfig(mode);
+
+    // Prevent duplicate scoring for the same question in a session.
+    const existingAttempt = preState.attempts.find((a) => a.session_id === session.id && a.question_id === question.id && a.user_id === userId);
+    if (existingAttempt && existingAttempt.evaluation) {
+      const answered = getSessionAttempts(preState, session.id).filter((a) => a.evaluation || typeof a.score === 'number').length;
+      const next = findUnansweredQuestions(preState, session.id)[0] || null;
+      return {
+        is_correct: existingAttempt.is_correct,
+        correct_option: question.correct_option,
+        explanation: question.explanation,
+        learning_objective: question.learning_objective,
+        concept_gap: existingAttempt.evaluation.concept_gap,
+        evaluation: existingAttempt.evaluation,
+        session_stats: {
+          questions_attempted: session.questions_attempted,
+          correct_answers: session.correct_answers,
+          total_questions: session.question_limit || 10,
+          average_score: session.questions_attempted > 0 ? Math.round((session.total_score_sum || 0) / session.questions_attempted) : 0,
+          is_batch_complete: answered >= (session.question_limit || 10),
+          is_session_complete: session.status === 'completed',
+        },
+        next_question: next,
+        follow_up: null,
+        report: session.report || null,
+      };
+    }
+
+    const response = payload.response || (payload.selected_option ? { selected_option: payload.selected_option } : { text: '' });
+    hooks?.onEvaluating?.();
+    const evaluation = await evaluateResponse({
+      project,
+      question,
+      response,
+      mode,
+      confidence: payload.confidence || null,
+      timeSpentMs: payload.time_spent_ms,
+    });
+
+    hooks?.onPersisting?.();
+    return mutateWorkspace(userId, (state) => {
+      const now = nowIso();
+      const liveSession = state.sessions.find((s) => s.id === payload.session_id && s.user_id === userId);
+      const liveQuestion = state.questions[payload.question_id];
+      const liveProject = state.projects.find((p) => p.id === payload.project_id && p.user_id === userId);
+      if (!liveSession || !liveQuestion || !liveProject) throw new Error('Session, question, or project missing');
+
+      // Idempotency: if saved in the meantime, return saved.
+      const dup = state.attempts.find((a) => a.session_id === liveSession.id && a.question_id === liveQuestion.id);
+      if (dup) {
+        const nextQ = findUnansweredQuestions(state, liveSession.id)[0] || null;
+        return {
+          is_correct: dup.is_correct,
+          correct_option: liveQuestion.correct_option,
+          explanation: liveQuestion.explanation,
+          learning_objective: liveQuestion.learning_objective,
+          concept_gap: dup.evaluation?.concept_gap,
+          evaluation: dup.evaluation || evaluation,
+          session_stats: {
+            questions_attempted: liveSession.questions_attempted,
+            correct_answers: liveSession.correct_answers,
+            total_questions: liveSession.question_limit || 10,
+            average_score: liveSession.questions_attempted > 0 ? Math.round((liveSession.total_score_sum || 0) / liveSession.questions_attempted) : 0,
+            is_batch_complete: liveSession.questions_attempted >= (liveSession.question_limit || 10),
+            is_session_complete: liveSession.status === 'completed',
+          },
+          next_question: nextQ,
+          follow_up: null,
+          report: liveSession.report || null,
+        };
+      }
+
+      const attempt: AnswerAttempt = {
+        id: id('att'),
         user_id: userId,
         project_id: payload.project_id,
-        topic: question.topic,
-        current_difficulty: question.difficulty,
-        mastery_score: 0,
-        correct_count: 0,
-        incorrect_count: 0,
-        consecutive_correct: 0,
-        consecutive_incorrect: 0,
-        accuracy: 0,
-        updated_at: now,
+        session_id: payload.session_id,
+        question_id: payload.question_id,
+        mode,
+        response,
+        selected_option: response.selected_option,
+        is_correct: evaluation.is_correct,
+        score: evaluation.score,
+        difficulty_at_attempt: liveQuestion.difficulty,
+        topic: liveQuestion.topic,
+        question_type: liveQuestion.question_type,
+        evaluation,
+        time_spent_ms: Math.max(0, payload.time_spent_ms || 0),
+        confidence: payload.confidence || null,
+        answered_at: now,
       };
-    }
+      state.attempts.push(attempt);
+      state.attempts = capArray(state.attempts, 3000);
 
-    const evalResult = evaluateTopicPerformance(topicMastery, isCorrect);
-    topicMastery.current_difficulty = evalResult.new_difficulty;
-    topicMastery.consecutive_correct = evalResult.new_consecutive_correct;
-    topicMastery.consecutive_incorrect = evalResult.new_consecutive_incorrect;
-    topicMastery.correct_count = evalResult.new_correct_count;
-    topicMastery.incorrect_count = evalResult.new_incorrect_count;
-    topicMastery.accuracy = evalResult.new_accuracy;
-    topicMastery.mastery_score = evalResult.new_mastery_score;
-    topicMastery.updated_at = now;
-    store.topicMasteries.set(topicKey, topicMastery);
+      // Daily stats for improvement chart.
+      const day = todayKey(new Date(now));
+      const dayStat = state.daily_stats[day] || { attempts: 0, score_sum: 0, correct: 0 };
+      dayStat.attempts += 1;
+      dayStat.score_sum += evaluation.score;
+      dayStat.correct += evaluation.is_correct ? 1 : 0;
+      state.daily_stats[day] = dayStat;
 
-    // Sync project difficulty with highest mastered topic (up to 5)
-    const project = store.projects.get(payload.project_id);
-    if (project) {
-      project.current_difficulty = Math.max(project.current_difficulty, evalResult.new_difficulty);
-      project.updated_at = now;
-    }
+      // Session stats.
+      liveSession.questions_attempted += 1;
+      if (evaluation.is_correct) liveSession.correct_answers += 1;
+      liveSession.total_score_sum = (liveSession.total_score_sum || 0) + evaluation.score;
+      liveSession.updated_at = now;
+      liveSession.follow_up_depth = 0;
 
-    // Update streak
-    let streak = store.streaks.get(userId);
-    if (!streak) {
-      streak = {
-        id: `str-${userId}`,
-        user_id: userId,
-        current_streak: 1,
-        longest_streak: 1,
+      // Topic mastery update.
+      const topicKey = (liveQuestion.topic || 'General').trim();
+      let tm = state.topicMasteries.find((m) => m.user_id === userId && m.project_id === liveProject.id && m.topic.toLowerCase() === topicKey.toLowerCase());
+      if (!tm) {
+        tm = {
+          id: id('tm'),
+          user_id: userId,
+          project_id: liveProject.id,
+          topic: topicKey,
+          current_difficulty: liveQuestion.difficulty,
+          mastery_score: 0,
+          correct_count: 0,
+          incorrect_count: 0,
+          consecutive_correct: 0,
+          consecutive_incorrect: 0,
+          accuracy: 0,
+          attempts: 0,
+          total_score_sum: 0,
+          average_score: 0,
+          total_time_ms: 0,
+          average_time_ms: 0,
+          confidence_sum: 0,
+          confidence_count: 0,
+          remediation: null,
+          mistake_patterns: [],
+          score_history: [],
+          last_practiced_at: null,
+          updated_at: now,
+        };
+        state.topicMasteries.push(tm);
+      }
+
+      const evalResult = evaluateTopicPerformance(tm, {
+        score: evaluation.score,
+        isCorrect: evaluation.is_correct,
+        timeMs: payload.time_spent_ms || 0,
+        confidence: payload.confidence || null,
+        missingConcept: evaluation.missing_concepts?.[0] || evaluation.concept_to_revise,
+        concept: topicKey,
+        now,
+      });
+      Object.assign(tm, {
+        current_difficulty: evalResult.new_difficulty,
+        consecutive_correct: evalResult.new_consecutive_correct,
+        consecutive_incorrect: evalResult.new_consecutive_incorrect,
+        correct_count: evalResult.new_correct_count,
+        incorrect_count: evalResult.new_incorrect_count,
+        accuracy: evalResult.new_accuracy,
+        mastery_score: evalResult.new_mastery_score,
+        attempts: evalResult.new_attempts,
+        average_score: evalResult.new_average_score,
+        total_score_sum: evalResult.new_total_score_sum,
+        total_time_ms: evalResult.new_total_time_ms,
+        average_time_ms: evalResult.new_average_time_ms,
+        confidence_sum: evalResult.new_confidence_sum,
+        confidence_count: evalResult.new_confidence_count,
+        remediation: evalResult.remediation,
+        mistake_patterns: evalResult.mistake_patterns,
+        score_history: evalResult.score_history,
+        last_practiced_at: evalResult.last_practiced_at,
+        updated_at: now,
+      });
+
+      // Sync project difficulty.
+      const projectMasteries = state.topicMasteries.filter((m) => m.project_id === liveProject.id);
+      liveProject.current_difficulty = Math.max(liveProject.current_difficulty || 1, ...projectMasteries.map((m) => m.current_difficulty), 1);
+      liveProject.updated_at = now;
+
+      // Streak update.
+      const streakUpdate = calculateStreakUpdate(state.streaks.current_streak, state.streaks.longest_streak, state.streaks.last_activity_date, new Date(now));
+      state.streaks = {
+        ...state.streaks,
+        current_streak: streakUpdate.current_streak,
+        longest_streak: streakUpdate.longest_streak,
         last_activity_date: now.split('T')[0],
         updated_at: now,
       };
-      store.streaks.set(userId, streak);
-    } else {
-      const streakUpdate = calculateStreakUpdate(
-        streak.current_streak,
-        streak.longest_streak,
-        streak.last_activity_date
-      );
-      streak.current_streak = streakUpdate.current_streak;
-      streak.longest_streak = streakUpdate.longest_streak;
-      streak.last_activity_date = now.split('T')[0];
-      streak.updated_at = now;
-    }
 
-    const isBatchComplete = session.questions_attempted >= 10;
-    if (isBatchComplete) {
-      session.status = 'completed';
-      session.completed_at = now;
-    }
+      // Session completion / follow-up.
+      const answered = getSessionAttempts(state, liveSession.id).length;
+      const limit = liveSession.question_limit || 10;
+      const isBatchComplete = answered >= limit;
+      let nextQuestion: Question | null = findUnansweredQuestions(state, liveSession.id)[0] || null;
+      let followUp: Question | null = null;
 
-    // Persist attempt & updated stats to Firestore: users/{uid}/projects/{projectId}/attempts
-    const db = getAdminFirestore();
-    if (db) {
-      try {
-        const batch = db.batch();
-        const attRef = db
-          .collection('users')
-          .doc(userId)
-          .collection('projects')
-          .doc(payload.project_id)
-          .collection('attempts')
-          .doc(attemptId);
-        batch.set(attRef, attemptRecord);
-
-        // Update topic mastery in Firestore
-        const tmRef = db
-          .collection('users')
-          .doc(userId)
-          .collection('projects')
-          .doc(payload.project_id)
-          .collection('topicMastery')
-          .doc(encodeURIComponent(question.topic));
-        batch.set(tmRef, topicMastery);
-
-        // Update streak
-        const streakRef = db.collection('users').doc(userId).collection('streaks').doc('current');
-        batch.set(streakRef, streak);
-
-        await batch.commit();
-      } catch (err) {
-        console.warn('[Firestore] Error saving answer attempt to Firestore:', err);
+      // Dynamic follow-up: only when not at the end and policy allows.
+      if (!isBatchComplete && evaluation.score < 92) {
+        const allowFollowUp = config.follow_up_policy !== 'brief' && (config.follow_up_policy === 'always' || (config.follow_up_policy === 'progressive' && evaluation.score < 80));
+        if (allowFollowUp) {
+          const followUpDepth = (liveSession.follow_up_depth || 0) + 1;
+          if (followUpDepth <= config.max_follow_up_depth) {
+            const nextDifficulty = evalResult.new_difficulty;
+            const phase = resolvePhase(mode, answered, limit);
+            followUp = buildFallbackForTopic({
+              state,
+              project: liveProject,
+              session: { ...liveSession, follow_up_depth: followUpDepth },
+              topic: topicKey,
+              difficulty: nextDifficulty,
+              orderIndex: answered + 1,
+              phase,
+              previousAttempt: { question: liveQuestion, attempt },
+            });
+            followUp.parent_question_id = liveQuestion.id;
+            followUp.follow_up_depth = followUpDepth;
+            state.questions[followUp.id] = followUp;
+            liveSession.follow_up_depth = followUpDepth;
+            // Replace the next unanswered question in-place by making it next in order (keep original around for history).
+            nextQuestion = followUp;
+          }
+        }
       }
-    }
 
-    return {
-      is_correct: isCorrect,
-      correct_option: question.correct_option,
-      explanation: question.explanation,
-      learning_objective: question.learning_objective,
-      concept_gap: isCorrect
-        ? undefined
-        : `Knowledge gap in ${question.topic}: Review fundamental constraints and trade-offs.`,
-      difficulty_update: {
-        topic: question.topic,
-        old_difficulty: question.difficulty,
-        new_difficulty: evalResult.new_difficulty,
-        direction: evalResult.direction,
-        reason: evalResult.reason,
-      },
-      session_stats: {
-        questions_attempted: session.questions_attempted,
-        correct_answers: session.correct_answers,
-        is_batch_complete: isBatchComplete,
-      },
-    };
+      if (isBatchComplete) {
+        liveSession.status = 'completed';
+        liveSession.completed_at = now;
+        liveSession.current_question_id = null;
+        liveSession.current_phase = null;
+      } else {
+        liveSession.current_question_id = nextQuestion?.id || null;
+        liveSession.current_phase = resolvePhase(mode, answered, limit);
+      }
+
+      const responsePayload: SubmitAnswerResponse = {
+        is_correct: evaluation.is_correct,
+        correct_option: liveQuestion.correct_option,
+        explanation: liveQuestion.explanation,
+        learning_objective: liveQuestion.learning_objective,
+        concept_gap: evaluation.concept_gap,
+        evaluation,
+        difficulty_update: {
+          topic: topicKey,
+          old_difficulty: liveQuestion.difficulty,
+          new_difficulty: evalResult.new_difficulty,
+          direction: evalResult.direction,
+          reason: evalResult.reason,
+        },
+        session_stats: {
+          questions_attempted: liveSession.questions_attempted,
+          correct_answers: liveSession.correct_answers,
+          total_questions: limit,
+          average_score: Math.round((liveSession.total_score_sum || 0) / Math.max(1, liveSession.questions_attempted)),
+          is_batch_complete: isBatchComplete,
+          is_session_complete: liveSession.status === 'completed',
+        },
+        next_question: nextQuestion,
+        follow_up: followUp,
+        report: liveSession.report || null,
+      };
+
+      return responsePayload;
+    });
+  }
+  static async completeSessionReport(userId: string, sessionId: string): Promise<MockInterviewReport | null> {
+    const state = await loadWorkspace(userId);
+    const session = state.sessions.find((s) => s.id === sessionId && s.user_id === userId);
+    if (!session) return null;
+    if (session.report) return session.report;
+
+    const project = state.projects.find((p) => p.id === session.project_id && p.user_id === userId);
+    if (!project) return null;
+    const attempts = getSessionAttempts(state, sessionId);
+    const questions = getSessionQuestions(state, sessionId);
+    const report = await generateMockInterviewReport({ session, project, attempts, questions });
+
+    await mutateWorkspace(userId, (s) => {
+      const live = s.sessions.find((x) => x.id === sessionId && x.user_id === userId);
+      if (live) {
+        live.report = report;
+        live.status = 'completed';
+        live.completed_at = live.completed_at || nowIso();
+        live.updated_at = nowIso();
+      }
+      return null;
+    });
+    return report;
   }
 
-  /**
-   * Resets project difficulty only or full project practice progress
-   */
-  static async resetProject(
-    userId: string,
-    projectId: string,
-    resetType: 'difficulty_only' | 'full_practice'
-  ): Promise<boolean> {
-    const project = store.projects.get(projectId);
-    if (!project || project.user_id !== userId) {
-      return false;
-    }
+  static async resetProject(userId: string, projectId: string, resetType: 'difficulty_only' | 'full_practice'): Promise<boolean> {
+    return mutateWorkspace(userId, (state) => {
+      const project = state.projects.find((p) => p.id === projectId && p.user_id === userId);
+      if (!project) return false;
+      project.current_difficulty = 1;
+      project.updated_at = nowIso();
 
-    // Always reset difficulty
-    project.current_difficulty = 1;
-    project.updated_at = new Date().toISOString();
-
-    // Reset topic masteries for this project only
-    for (const [key, tm] of store.topicMasteries.entries()) {
-      if (tm.user_id === userId && tm.project_id === projectId) {
+      for (let i = state.topicMasteries.length - 1; i >= 0; i--) {
+        const tm = state.topicMasteries[i];
+        if (tm.user_id !== userId || tm.project_id !== projectId) continue;
         if (resetType === 'difficulty_only') {
-          tm.current_difficulty = 1;
-          tm.consecutive_correct = 0;
-          tm.consecutive_incorrect = 0;
+          state.topicMasteries[i] = {
+            ...tm,
+            current_difficulty: 1,
+            consecutive_correct: 0,
+            consecutive_incorrect: 0,
+            remediation: tm.remediation ? { ...tm.remediation, active: false } : null,
+            updated_at: nowIso(),
+          };
         } else {
-          store.topicMasteries.delete(key);
-        }
-      }
-    }
-
-    if (resetType === 'full_practice') {
-      // Clear all attempts and active sessions for THIS project only
-      for (const [key, att] of store.attempts.entries()) {
-        if (att.user_id === userId && att.project_id === projectId) {
-          store.attempts.delete(key);
+          state.topicMasteries.splice(i, 1);
         }
       }
 
-      for (const [key, sess] of store.sessions.entries()) {
-        if (sess.user_id === userId && sess.project_id === projectId) {
-          store.sessions.delete(key);
+      if (resetType === 'full_practice') {
+        state.attempts = state.attempts.filter((a) => !(a.user_id === userId && a.project_id === projectId));
+        const sessionIds = new Set(state.sessions.filter((s) => s.user_id === userId && s.project_id === projectId).map((s) => s.id));
+        state.sessions = state.sessions.filter((s) => !(s.user_id === userId && s.project_id === projectId));
+        for (const qid of Object.keys(state.questions)) {
+          if (sessionIds.has(state.questions[qid].session_id)) delete state.questions[qid];
         }
+        project.questions_attempted = 0;
+        project.accuracy_rate = 0;
+        project.average_score = 0;
+        project.last_practiced_at = null;
       }
-
-      for (const [key, q] of store.questions.entries()) {
-        if (q.user_id === userId && q.project_id === projectId) {
-          store.questions.delete(key);
-        }
-      }
-    }
-
-    // Sync reset to Firestore if available
-    const db = getAdminFirestore();
-    if (db) {
-      try {
-        const projRef = db.collection('users').doc(userId).collection('projects').doc(projectId);
-        await projRef.update({ current_difficulty: 1, updated_at: new Date().toISOString() });
-      } catch (err) {
-        console.warn('[Firestore] Reset project error:', err);
-      }
-    }
-
-    return true;
+      return true;
+    });
   }
 
-  /**
-   * Retrieves topic masteries for a project
-   */
-  static async getTopicMasteryForProject(userId: string, projectId: string): Promise<TopicMastery[]> {
-    const db = getAdminFirestore();
-    if (db) {
-      try {
-        const snap = await db
-          .collection('users')
-          .doc(userId)
-          .collection('projects')
-          .doc(projectId)
-          .collection('topicMastery')
-          .get();
-        if (!snap.empty) {
-          return snap.docs.map((doc: any) => doc.data() as TopicMastery);
-        }
-      } catch (err) {
-        console.warn('[Firestore] getTopicMasteryForProject error:', err);
-      }
-    }
-
-    const list: TopicMastery[] = [];
-    for (const tm of store.topicMasteries.values()) {
-      if (tm.user_id === userId && tm.project_id === projectId) {
-        list.push(tm);
-      }
-    }
-    return list;
-  }
-
-  /**
-   * Calculates actual dashboard metrics across all user records
-   */
   static async getDashboardMetrics(userId: string): Promise<DashboardMetrics> {
-    const userAttempts = Array.from(store.attempts.values()).filter((a) => a.user_id === userId);
-    const totalQuestions = userAttempts.length;
-    const correctAnswers = userAttempts.filter((a) => a.is_correct).length;
+    const state = await loadWorkspace(userId);
+    const attempts = state.attempts.filter((a) => a.user_id === userId);
+    const projects = state.projects.filter((p) => p.user_id === userId);
+    const totalQuestions = attempts.length;
+    const correctAnswers = attempts.filter((a) => a.is_correct).length;
     const overallAccuracy = totalQuestions > 0 ? Math.round((correctAnswers / totalQuestions) * 100) : 0;
+    const averageScore = totalQuestions > 0 ? Math.round(attempts.reduce((s, a) => s + (typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0), 0) / totalQuestions) : 0;
+    const highestDifficulty = Math.max(1, ...projects.map((p) => p.current_difficulty || 1));
 
-    const userProjects = Array.from(store.projects.values()).filter((p) => p.user_id === userId);
-    let highestDifficulty = 1;
-    for (const p of userProjects) {
-      if (p.current_difficulty > highestDifficulty) {
-        highestDifficulty = p.current_difficulty;
-      }
+    const topicStats = new Map<string, { correct: number; total: number; level: number; scoreSum: number }>();
+    for (const a of attempts) {
+      const t = topicStats.get(a.topic) || { correct: 0, total: 0, level: a.difficulty_at_attempt, scoreSum: 0 };
+      t.total += 1;
+      t.scoreSum += typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0;
+      if (a.is_correct) t.correct += 1;
+      t.level = Math.max(t.level, a.difficulty_at_attempt);
+      topicStats.set(a.topic, t);
     }
-
-    const streak = store.streaks.get(userId);
-    const currentStreak = streak?.current_streak || (totalQuestions > 0 ? 1 : 0);
-
-    // Topic performance breakdown
-    const topicStatsMap = new Map<string, { correct: number; total: number; level: number }>();
-    for (const att of userAttempts) {
-      const existing = topicStatsMap.get(att.topic) || { correct: 0, total: 0, level: att.difficulty_at_attempt };
-      existing.total += 1;
-      if (att.is_correct) existing.correct += 1;
-      existing.level = Math.max(existing.level, att.difficulty_at_attempt);
-      topicStatsMap.set(att.topic, existing);
-    }
-
-    const topicRankings = Array.from(topicStatsMap.entries()).map(([topic, stats]) => ({
-      topic,
-      accuracy: Math.round((stats.correct / stats.total) * 100),
-      level: stats.level,
-    }));
-
+    const topicRankings = Array.from(topicStats.entries()).map(([topic, s]) => ({ topic, accuracy: Math.round((s.correct / s.total) * 100), level: s.level }));
     const strongest = [...topicRankings].sort((a, b) => b.accuracy - a.accuracy).slice(0, 4);
     const weakest = [...topicRankings].sort((a, b) => a.accuracy - b.accuracy).slice(0, 4);
+
+    const sessions = state.sessions.filter((s) => s.user_id === userId);
+    const sessionsCompleted = sessions.filter((s) => s.status === 'completed').length;
+    const mockInterviewsCompleted = sessions.filter((s) => s.status === 'completed' && s.mode === 'mock_interview').length;
 
     return {
       total_questions_answered: totalQuestions,
       highest_difficulty_unlocked: highestDifficulty,
-      current_streak: currentStreak,
+      current_streak: state.streaks.current_streak || 0,
       overall_accuracy: overallAccuracy,
-      total_projects: userProjects.length,
+      total_projects: projects.length,
+      average_score: averageScore,
       strongest_topics: strongest,
       weakest_topics: weakest,
+      sessions_completed: sessionsCompleted,
+      mock_interviews_completed: mockInterviewsCompleted,
     };
   }
+
+  static async getMasteryProfile(userId: string): Promise<MasteryProfile> {
+    const state = await loadWorkspace(userId);
+    return buildMasteryProfile(state, userId);
+  }
+
+  static async getSessionSummary(userId: string, sessionId: string): Promise<SessionSummary | null> {
+    const state = await loadWorkspace(userId);
+    const session = state.sessions.find((s) => s.id === sessionId && s.user_id === userId);
+    if (!session) return null;
+    const project = state.projects.find((p) => p.id === session.project_id);
+    return {
+      id: session.id,
+      project_id: session.project_id,
+      project_title: project?.title || 'Project',
+      mode: session.mode || 'adaptive',
+      status: session.status,
+      questions_attempted: session.questions_attempted,
+      correct_answers: session.correct_answers,
+      average_score: session.questions_attempted > 0 ? Math.round((session.total_score_sum || 0) / session.questions_attempted) : 0,
+      started_at: session.started_at,
+      completed_at: session.completed_at || null,
+      report: session.report || null,
+    };
+  }
+
+  static async getHistory(userId: string, options: { limit?: number; cursor?: string | null; projectId?: string | null }): Promise<HistoryPage> {
+    const state = await loadWorkspace(userId);
+    const limit = Math.max(1, Math.min(50, options.limit || 20));
+    let items = state.attempts
+      .filter((a) => a.user_id === userId)
+      .filter((a) => (options.projectId ? a.project_id === options.projectId : true))
+      .sort((a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime());
+
+    if (options.cursor) {
+      const idx = items.findIndex((a) => a.id === options.cursor);
+      if (idx >= 0) items = items.slice(idx + 1);
+    }
+
+    const page = items.slice(0, limit).map((a) => {
+      const project = state.projects.find((p) => p.id === a.project_id);
+      const question = state.questions[a.question_id];
+      const score = typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0;
+      return {
+        id: a.id,
+        project_id: a.project_id,
+        project_title: project?.title || 'Project',
+        question_id: a.question_id,
+        topic: a.topic,
+        question_type: a.question_type || question?.question_type || 'open_ended',
+        difficulty: a.difficulty_at_attempt,
+        score,
+        is_correct: a.is_correct,
+        verdict: a.evaluation?.verdict || (score >= 65 ? 'adequate' : 'incorrect'),
+        time_spent_ms: a.time_spent_ms || 0,
+        confidence: a.confidence || null,
+        answered_at: a.answered_at,
+        mode: a.mode,
+        question_preview: (question?.question_text || '').slice(0, 180),
+      };
+    });
+
+    const nextCursor = items.length > limit ? items[limit - 1].id : null;
+    return { items: page, next_cursor: nextCursor, total: items.length };
+  }
+
+  static async createUploadJob(userId: string, input: { fileName: string; projectFileNames: string[] }): Promise<UploadJob> {
+    return mutateWorkspace(userId, (state) => {
+      const job: UploadJob = {
+        id: id('upload'),
+        user_id: userId,
+        file_name: input.fileName,
+        project_file_names: input.projectFileNames,
+        status: 'queued',
+        stage: 'Queued',
+        progress: 5,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      state.uploadJobs.unshift(job);
+      state.uploadJobs = capArray(state.uploadJobs, 40);
+      return job;
+    });
+  }
+
+  static async updateUploadJob(userId: string, jobId: string, patch: Partial<UploadJob>): Promise<UploadJob | null> {
+    return mutateWorkspace(userId, (state) => {
+      const job = state.uploadJobs.find((j) => j.id === jobId && j.user_id === userId);
+      if (!job) return null;
+      Object.assign(job, patch, { updated_at: nowIso() });
+      return job;
+    });
+  }
+
+  static async getUploadJob(userId: string, jobId: string): Promise<UploadJob | null> {
+    const state = await loadWorkspace(userId);
+    return state.uploadJobs.find((j) => j.id === jobId && j.user_id === userId) || null;
+  }
+
+  static async getProjectSessionHistory(userId: string, projectId: string): Promise<SessionSummary[]> {
+    const state = await loadWorkspace(userId);
+    const sessions = state.sessions.filter((s) => s.user_id === userId && s.project_id === projectId);
+    const projects = state.projects.filter((p) => p.user_id === userId);
+    return summarizeSessions(sessions, projects).sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
+  }
+
+  static async getSessionQuestionsForUser(userId: string, sessionId: string): Promise<Question[]> {
+    const state = await loadWorkspace(userId);
+    return getSessionQuestions(state, sessionId).filter((q) => q.user_id === userId);
+  }
+
+  static async deleteUserData(userId: string): Promise<void> {
+    await mutateWorkspace(userId, (state) => {
+      const fresh = emptyWorkspace(userId, { full_name: state.profile.full_name, email: state.profile.email });
+      Object.assign(state, fresh);
+      return null;
+    });
+  }
 }
+
+
+

@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -27,6 +27,8 @@ export default function ProfilePage() {
   const [name, setName] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   useEffect(() => {
@@ -46,10 +48,33 @@ export default function ProfilePage() {
       });
   }, []);
 
-  const handleUpdateProfile = (e: React.FormEvent) => {
+  const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
+    setActionError('');
+    if (!name.trim()) {
+      setActionError('Display name is required.');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ full_name: name.trim() }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Could not save profile');
+      }
+      const data = (await res.json()) as { profile?: { full_name?: string } };
+      if (data.profile?.full_name) setUser((prev) => (prev ? { ...prev, full_name: data.profile!.full_name! } : prev));
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 2500);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Could not save profile');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -60,9 +85,20 @@ export default function ProfilePage() {
 
   const handleDeleteAccount = async () => {
     setIsDeleting(true);
-    await fetch('/api/auth/logout', { method: 'POST' });
-    router.push('/');
-    router.refresh();
+    setActionError('');
+    try {
+      const res = await fetch('/api/profile', { method: 'DELETE' });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Could not delete account');
+      }
+      router.push('/');
+      router.refresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Could not delete account');
+      setIsDeleting(false);
+      setShowDeleteConfirm(false);
+    }
   };
 
   return (
@@ -121,6 +157,10 @@ export default function ProfilePage() {
           </div>
         </div>
 
+        {actionError && (
+          <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{actionError}</div>
+        )}
+
         {/* SETTINGS FORMS */}
         <div className="mt-8 grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Edit Profile */}
@@ -147,10 +187,11 @@ export default function ProfilePage() {
               </div>
               <button
                 type="submit"
-                className="flex items-center gap-1.5 rounded-xl bg-neutral-900 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-neutral-800 transition-colors"
+                disabled={isSaving}
+                className="flex items-center gap-1.5 rounded-xl bg-neutral-900 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-neutral-800 transition-colors disabled:opacity-60"
               >
                 {savedSuccess && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                <span>{savedSuccess ? 'Saved Changes' : 'Save Profile'}</span>
+                <span>{savedSuccess ? 'Saved Changes' : isSaving ? 'Saving...' : 'Save Profile'}</span>
               </button>
             </form>
           </div>

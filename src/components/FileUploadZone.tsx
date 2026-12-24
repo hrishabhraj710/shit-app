@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
@@ -25,9 +25,11 @@ export default function FileUploadZone() {
   const router = useRouter();
   const [resumeFile, setResumeFile] = useState<SelectedFile | null>(null);
   const [projectFiles, setProjectFiles] = useState<SelectedFile[]>([]);
-  const [isDragging, setIsDragging] = useState(false);
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStep, setProcessingStep] = useState<string>('');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [jobStage, setJobStage] = useState<{ status: string; stage: string; progress: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const resumeInputRef = useRef<HTMLInputElement>(null);
@@ -75,7 +77,9 @@ export default function FileUploadZone() {
 
     setIsProcessing(true);
     setErrorMessage(null);
-    setProcessingStep('Extracting document contents and metrics...');
+    setUploadPct(0);
+    setJobStage(null);
+    setProcessingStep('Uploading…');
 
     try {
       const formData = new FormData();
@@ -83,32 +87,53 @@ export default function FileUploadZone() {
       projectFiles.forEach((f) => {
         formData.append('project_files', f.file);
       });
-      // Allow instant guest/demo continuation if needed
-      formData.append('is_guest', 'true');
 
-      const progressTimer = setTimeout(() => {
-        setProcessingStep('Running AI analysis: isolating projects, claims, and numerical metrics...');
-      }, 1500);
-
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
+      // XHR exposes real upload byte progress; server-persisted job status drives processing stages.
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload');
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          setUploadPct(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+          if (e.loaded < e.total) setProcessingStep('Uploading…');
+        }
+      };
+      const uploaded = await new Promise<{ status: number; body: Record<string, unknown>; jobId: string | null }>((resolve, reject) => {
+        xhr.onerror = () => reject(new Error('Network error while uploading. Check your connection and retry.'));
+        xhr.onabort = () => reject(new Error('Upload was interrupted. Your answers and prior data are preserved.'));
+        xhr.onload = () => {
+          let body: Record<string, unknown> = {};
+          try { body = JSON.parse(xhr.responseText) as Record<string, unknown>; } catch { body = {}; }
+          resolve({ status: xhr.status, body, jobId: xhr.getResponseHeader('X-Upload-Job-Id') });
+        };
+        xhr.send(formData);
       });
 
-      clearTimeout(progressTimer);
-
-      if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.error || 'Failed to analyze resume');
+      if (uploaded.status !== 200 || uploaded.body.ok !== true) {
+        const msg = typeof uploaded.body.error === 'string' ? uploaded.body.error : 'Failed to analyze resume';
+        throw new Error(msg);
       }
 
-      setProcessingStep('Structuring interactive modules and topic masteries...');
-      const data = await res.json();
+      setUploadPct(100);
+      setProcessingStep('Processing complete. Opening your dashboard…');
+      const jobId = uploaded.jobId;
+      if (jobId) {
+        // Confirm the persisted terminal job state before navigating.
+        for (let i = 0; i < 12; i++) {
+          const res = await fetch(`/api/upload/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+          if (!res.ok) break;
+          const data = (await res.json()) as { job?: { status: string; stage: string; progress: number } };
+          const job = data.job;
+          if (!job) break;
+          setJobStage({ status: job.status, stage: job.stage, progress: job.progress });
+          if (job.status === 'completed' || job.status === 'failed') break;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
 
-      // Redirect directly to dashboard
       router.push('/dashboard');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Analysis encountered an error. Please try again.');
+      router.refresh();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Analysis encountered an error. Please try again.');
       setIsProcessing(false);
     }
   };
@@ -251,6 +276,25 @@ export default function FileUploadZone() {
           <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-700">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
             <span>{errorMessage}</span>
+          </div>
+        )}
+
+        {/* REAL UPLOAD / PROCESSING STATUS */}
+        {isProcessing && (
+          <div className="rounded-xl border border-violet-100 bg-violet-50/60 p-3.5 text-xs text-neutral-700" role="status" aria-live="polite">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-semibold">{jobStage?.stage || processingStep || 'Uploading…'}</span>
+              <span className="font-mono text-neutral-600">
+                {jobStage ? `${jobStage.progress}%` : uploadPct !== null ? `${uploadPct}% uploaded` : ''}
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white">
+              <div
+                className="h-full rounded-full bg-violet-600 transition-all"
+                style={{ width: `${jobStage?.progress ?? uploadPct ?? 0}%` }}
+              />
+            </div>
+            {jobStage && <p className="mt-1.5 text-[11px] text-neutral-500">Server status: {jobStage.status}</p>}
           </div>
         )}
 

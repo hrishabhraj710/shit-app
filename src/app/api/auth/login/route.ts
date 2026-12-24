@@ -1,182 +1,144 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { verifyFirebaseIdToken } from '@/lib/firebase/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { DataRepository } from '@/lib/db';
+import { attachSessionCookie, AuthUser } from '@/lib/auth';
+import { verifyFirebaseIdToken, signInWithEmailPassword } from '@/lib/firebase/server';
+import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
+
+const bodySchema = z
+  .object({
+    mode: z.enum(['google', 'credentials', 'demo']).optional(),
+    idToken: z.string().optional(),
+    email: z.string().email().optional(),
+    password: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+function isFirebaseConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
+      process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
+      !process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.includes('your-firebase-project')
+  );
+}
 
 export async function POST(req: NextRequest) {
+  const rl = checkRateLimit(getClientKey(req, 'auth:login'), 20, 10 * 60 * 1000);
+  if (!rl.ok) return rateLimitResponse(rl);
+
   try {
-    const body = await req.json();
-    const { id_token, uid, email, full_name, avatar_url, is_demo } = body;
+    const json = await req.json().catch(() => ({}));
+    const parsed = bodySchema.safeParse(json);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    }
+    const body = parsed.data;
 
-    // 1. Instant Demo Developer Account
-    if (is_demo) {
-      const response = NextResponse.json({
-        success: true,
-        user: {
-          id: 'demo-user-id',
-          email: 'demo.developer@example.com',
-          full_name: 'Alex Mercer',
-          is_demo: true,
-        },
+    // Demo / guest session (explicit).
+    if (body.mode === 'demo') {
+      const demoId = `demo-${crypto.randomUUID().slice(0, 8)}`;
+      const user: AuthUser = {
+        id: demoId,
+        email: 'demo@shit.local',
+        full_name: 'Demo Candidate',
+        is_demo: true,
+      };
+      await DataRepository.upsertUserProfile(user.id, {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        avatar_url: '',
       });
-
-      response.cookies.set('shit_user_id', 'demo-user-id', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30, // 30 days
-      });
-      response.cookies.set('shit_user_name', 'Alex Mercer', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      response.cookies.set('shit_user_email', 'demo.developer@example.com', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      response.cookies.set('shit_is_demo', 'true', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-
+      const response = NextResponse.json({ ok: true, user, demo: true });
+      attachSessionCookie(response, user);
       return response;
     }
 
-    // 2. Firebase Google Authentication / ID Token Session
-    if (id_token || uid) {
-      let verifiedUid = uid;
-      let verifiedEmail = email;
-      let verifiedName = full_name;
-
-      if (id_token) {
-        try {
-          const decoded = await verifyFirebaseIdToken(id_token);
-          if (decoded) {
-            verifiedUid = decoded.uid;
-            verifiedEmail = decoded.email || email;
-            verifiedName = decoded.name || full_name || verifiedEmail?.split('@')[0];
-          }
-        } catch {
-          // Fall back to client-provided UID if admin verification is not configured
-        }
+    // Google / Firebase ID token sign-in.
+    if (body.idToken) {
+      const identity = await verifyFirebaseIdToken(body.idToken);
+      if (!identity?.uid) {
+        return NextResponse.json({ error: 'Invalid or expired sign-in token' }, { status: 401 });
       }
-
-      if (!verifiedUid) {
-        return NextResponse.json({ error: 'Valid user ID is required' }, { status: 400 });
-      }
-
-      // Upsert profile in Firestore (users/{uid})
-      await DataRepository.upsertUserProfile(verifiedUid, {
-        full_name: verifiedName || 'Developer',
-        avatar_url: avatar_url || '',
+      const user: AuthUser = {
+        id: identity.uid,
+        email: identity.email || `${identity.uid}@users.local`,
+        full_name: identity.name || identity.email?.split('@')[0] || 'Candidate',
+        avatar_url: identity.picture,
+        is_demo: false,
+      };
+      await DataRepository.upsertUserProfile(user.id, {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        avatar_url: user.avatar_url || '',
       });
-
-      const response = NextResponse.json({
-        success: true,
-        user: {
-          id: verifiedUid,
-          email: verifiedEmail || 'user@example.com',
-          full_name: verifiedName || 'Developer',
-          avatar_url,
-          is_demo: false,
-        },
-      });
-
-      // Set secure session cookies
-      if (id_token) {
-        response.cookies.set('shit_firebase_token', id_token, {
-          httpOnly: true,
-          sameSite: 'lax',
-          path: '/',
-          maxAge: 60 * 60 * 24 * 14,
-        });
-      }
-      response.cookies.set('shit_user_id', verifiedUid, {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      if (verifiedName) {
-        response.cookies.set('shit_user_name', verifiedName, {
-          httpOnly: true,
-          sameSite: 'lax',
-          path: '/',
-          maxAge: 60 * 60 * 24 * 30,
-        });
-      }
-      if (verifiedEmail) {
-        response.cookies.set('shit_user_email', verifiedEmail, {
-          httpOnly: true,
-          sameSite: 'lax',
-          path: '/',
-          maxAge: 60 * 60 * 24 * 30,
-        });
-      }
-      response.cookies.set('shit_is_demo', 'false', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-
+      const response = NextResponse.json({ ok: true, user });
+      attachSessionCookie(response, user);
       return response;
     }
 
-    // 3. Fallback email/password login
-    if (email) {
-      const localUserId = `user-${email.replace(/[^a-zA-Z0-9]/g, '_')}`;
-      const name = full_name || email.split('@')[0];
-
-      await DataRepository.upsertUserProfile(localUserId, {
-        full_name: name,
+    // Email/password sign-in via Firebase Identity Toolkit (real verification).
+    if (body.email && body.password) {
+      if (!isFirebaseConfigured()) {
+        return NextResponse.json(
+          { error: 'Email/password sign-in is unavailable because Firebase is not configured. Use demo mode.' },
+          { status: 503 }
+        );
+      }
+      let authData;
+      try {
+        authData = await signInWithEmailPassword({ email: body.email, password: body.password });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Authentication failed';
+        const safe =
+          /INVALID_PASSWORD|INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND/.test(message)
+            ? 'Invalid email or password.'
+            : /TOO_MANY_ATTEMPTS_TRY_LATER/.test(message)
+              ? 'Too many attempts. Please try again later.'
+              : /USER_DISABLED/.test(message)
+                ? 'This account is disabled.'
+                : 'Unable to sign in. Please check your credentials.';
+        return NextResponse.json({ error: safe }, { status: 401 });
+      }
+      if (!authData?.idToken || !authData.localId) {
+        return NextResponse.json({ error: 'Authentication failed' }, { status: 401 });
+      }
+      // Verify the token server-side before trusting it.
+      const identity = await verifyFirebaseIdToken(authData.idToken);
+      if (!identity?.uid) {
+        return NextResponse.json({ error: 'Unable to verify sign-in token' }, { status: 401 });
+      }
+      const user: AuthUser = {
+        id: identity.uid,
+        email: identity.email || authData.email,
+        full_name: identity.name || authData.displayName || body.email.split('@')[0],
+        avatar_url: identity.picture,
+        is_demo: false,
+      };
+      await DataRepository.upsertUserProfile(user.id, {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        avatar_url: user.avatar_url || '',
       });
-
-      const response = NextResponse.json({
-        success: true,
-        user: {
-          id: localUserId,
-          email,
-          full_name: name,
-          is_demo: false,
-        },
-      });
-
-      response.cookies.set('shit_user_id', localUserId, {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      response.cookies.set('shit_user_name', name, {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      response.cookies.set('shit_user_email', email, {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      response.cookies.set('shit_is_demo', 'false', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
-
+      const response = NextResponse.json({ ok: true, user });
+      attachSessionCookie(response, user);
       return response;
     }
 
-    return NextResponse.json({ error: 'Invalid login request' }, { status: 400 });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || 'Login failed' }, { status: 500 });
+    // Legacy fallback: if Firebase isn't configured at all, allow an explicit local demo session only.
+    // This avoids silently creating fake "authenticated" accounts.
+    if (!isFirebaseConfigured()) {
+      return NextResponse.json(
+        { error: 'No sign-in method provided. Firebase is not configured; use demo mode.' },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({ error: 'Missing credentials' }, { status: 400 });
+  } catch (err) {
+    console.error('[auth/login] error:', err);
+    return NextResponse.json({ error: 'Authentication failed' }, { status: 500 });
   }
 }

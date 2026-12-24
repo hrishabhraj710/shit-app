@@ -1,21 +1,21 @@
-'use client';
+﻿'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   ArrowLeft,
   Play,
   RotateCcw,
-  Layers,
+
   Code,
   TrendingUp,
   FileText,
   AlertCircle,
-  CheckCircle2,
-  HelpCircle,
-  Tag,
-  ShieldCheck,
+
+
+
+
   Loader2,
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
@@ -25,7 +25,6 @@ import { Project, TopicMastery } from '@/types';
 
 function ProjectDetailsContent() {
   const params = useParams();
-  const router = useRouter();
   const projectId = params.id as string;
 
   const [project, setProject] = useState<Project | null>(null);
@@ -43,17 +42,35 @@ function ProjectDetailsContent() {
       const data = await res.json();
       setProject(data.project);
       setTopicMasteries(data.topicMasteries || []);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load project details');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load project details');
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    if (projectId) {
-      loadProject();
-    }
+    if (!projectId) return;
+    let cancelled = false;
+    const run = async () => {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/projects/${projectId}`);
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || 'Failed to load project');
+        }
+        const data = (await res.json()) as { project: Project };
+        if (!cancelled) setProject(data.project);
+      } catch (err: unknown) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load project details');
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+    void run();
+    return () => { cancelled = true; };
   }, [projectId]);
 
   if (isLoading) {

@@ -1,31 +1,17 @@
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { getAuthUser } from '@/lib/auth';
 import { DataRepository } from '@/lib/db';
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+const bodySchema = z.object({ reset_type: z.enum(['difficulty_only', 'full_practice']) });
+
+export async function POST(req: NextRequest, ctx: RouteContext<'/api/projects/[id]/reset'>) {
   const user = await getAuthUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  const { id } = await params;
-  const { reset_type } = await req.json();
-
-  if (!['difficulty_only', 'full_practice'].includes(reset_type)) {
-    return NextResponse.json(
-      { error: 'Invalid reset_type. Must be "difficulty_only" or "full_practice"' },
-      { status: 400 }
-    );
-  }
-
-  const success = await DataRepository.resetProject(user.id, id, reset_type);
-  if (!success) {
-    return NextResponse.json({ error: 'Project not found or reset failed' }, { status: 404 });
-  }
-
-  const updatedProject = await DataRepository.getProjectById(user.id, id);
-  return NextResponse.json({ success: true, project: updatedProject });
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const { id } = await ctx.params;
+  const body = bodySchema.safeParse(await req.json().catch(() => ({})));
+  if (!body.success) return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  const ok = await DataRepository.resetProject(user.id, id, body.data.reset_type);
+  if (!ok) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  return NextResponse.json({ ok: true });
 }

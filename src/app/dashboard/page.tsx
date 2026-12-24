@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
@@ -20,40 +20,70 @@ import Navbar from '@/components/Navbar';
 import MetricCard from '@/components/MetricCard';
 import ProjectCard from '@/components/ProjectCard';
 import DifficultyBadge from '@/components/DifficultyBadge';
-import { Project, DashboardMetrics } from '@/types';
+import { Project, DashboardMetrics, MasteryProfile, HistoryPage, Resume, SessionSummary } from '@/types';
 
 export default function DashboardPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
+  const [mastery, setMastery] = useState<MasteryProfile | null>(null);
+  const [resumes, setResumes] = useState<Resume[]>([]);
+  const [recentAttempts, setRecentAttempts] = useState<HistoryPage['items']>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [userName, setUserName] = useState<string>('Developer');
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     async function loadData() {
       try {
-        const [userRes, projRes, metricsRes] = await Promise.all([
+        const [userRes, projRes, metricsRes, masteryRes, resumeRes, historyRes] = await Promise.all([
           fetch('/api/auth/me'),
           fetch('/api/projects'),
           fetch('/api/analytics'),
+          fetch('/api/mastery'),
+          fetch('/api/resumes'),
+          fetch('/api/history?limit=6'),
         ]);
 
         if (userRes.ok) {
-          const userData = await userRes.json();
+          const userData = (await userRes.json()) as { user?: { full_name?: string } };
           if (userData?.user?.full_name) {
             setUserName(userData.user.full_name.split(' ')[0]);
           }
         }
 
+        let loadedProjects: Project[] = [];
         if (projRes.ok) {
-          const pData = await projRes.json();
-          setProjects(pData.projects || []);
+          const pData = (await projRes.json()) as { projects?: Project[] };
+          loadedProjects = pData.projects || [];
+          setProjects(loadedProjects);
         }
 
         if (metricsRes.ok) {
-          const mData = await metricsRes.json();
+          const mData = (await metricsRes.json()) as DashboardMetrics;
           setMetrics(mData);
         }
-      } catch (err) {
+        if (masteryRes.ok) {
+          const data = (await masteryRes.json()) as { profile?: MasteryProfile };
+          setMastery(data.profile || null);
+        }
+        if (resumeRes.ok) {
+          const data = (await resumeRes.json()) as { resumes?: Resume[] };
+          setResumes(data.resumes || []);
+        }
+        if (historyRes.ok) {
+          const data = (await historyRes.json()) as HistoryPage;
+          setRecentAttempts(data.items || []);
+        }
+        if (loadedProjects.length > 0) {
+          const sessionLists = await Promise.all(loadedProjects.map(async (p) => {
+            const r = await fetch(`/api/projects/${p.id}`);
+            if (!r.ok) return [] as SessionSummary[];
+            const d = (await r.json()) as { sessions?: SessionSummary[] };
+            return d.sessions || [];
+          }));
+          setSessions(sessionLists.flat().sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()).slice(0, 6));
+        }
+      } catch (err: unknown) {
         console.error('Error fetching dashboard data:', err);
       } finally {
         setIsLoading(false);
@@ -91,6 +121,21 @@ export default function DashboardPage() {
             <span>Upload New Resume / Project</span>
           </Link>
         </div>
+
+        {/* RECOMMENDED NEXT PRACTICE (from persisted mastery/revision plan) */}
+        {mastery && mastery.revision_plan.length > 0 && (
+          <div className="mt-6 rounded-2xl border border-violet-200 bg-violet-50/60 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-violet-700">Recommended next practice</p>
+              <p className="mt-1 text-sm font-semibold text-neutral-900">{mastery.revision_plan[0].concept} · {mastery.revision_plan[0].project_title}</p>
+              <p className="text-xs text-neutral-600">{mastery.revision_plan[0].reason}</p>
+            </div>
+            <Link href={`/practice/${mastery.revision_plan[0].project_id}?mode=weakness_hunter`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700 self-start sm:self-auto">
+              <span>Practice weak topic</span><ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        )}
 
         {/* PERFORMANCE DASHBOARD: 4 METRICS CARDS */}
         <div className="mt-8">
@@ -253,6 +298,65 @@ export default function DashboardPage() {
             </div>
           </div>
         )}
+
+        {/* PERSISTED RESUMES, SESSIONS & LEARNING PROGRESS */}
+        <div className="mt-14 pt-8 border-t border-neutral-200/80 grid gap-6 lg:grid-cols-3">
+          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
+            <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700 mb-3">Uploaded Resumes ({resumes.length})</h2>
+            {resumes.length === 0 ? <p className="text-xs text-neutral-500">No resumes uploaded yet.</p> : (
+              <ul className="space-y-2">
+                {resumes.slice(0, 5).map((r) => (
+                  <li key={r.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
+                    <p className="font-semibold text-neutral-900 truncate">{r.file_name}</p>
+                    <p className="text-[11px] text-neutral-600 mt-0.5">{r.analysis_status} · {new Date(r.created_at).toLocaleDateString()}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Recent Sessions</h2>
+              <Link href="/history" className="text-xs font-semibold text-violet-700 hover:underline">All history →</Link>
+            </div>
+            {sessions.length === 0 ? <p className="text-xs text-neutral-500">No practice sessions yet.</p> : (
+              <ul className="space-y-2">
+                {sessions.map((s) => (
+                  <li key={s.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
+                    <p className="font-semibold text-neutral-900 truncate">{s.project_title}</p>
+                    <p className="text-[11px] text-neutral-600 mt-0.5">{s.mode.replaceAll('_', ' ')} · {s.correct_answers}/{s.questions_attempted} correct · {s.average_score}/100</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Recent Attempts</h2>
+              <Link href="/mastery" className="text-xs font-semibold text-violet-700 hover:underline">Mastery →</Link>
+            </div>
+            {recentAttempts.length === 0 ? <p className="text-xs text-neutral-500">No attempts recorded yet.</p> : (
+              <ul className="space-y-2">
+                {recentAttempts.map((a) => (
+                  <li key={a.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-neutral-900 truncate">{a.topic}</span>
+                      <span className={a.is_correct ? 'font-bold text-emerald-700' : 'font-bold text-rose-700'}>{a.score}/100</span>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 mt-0.5">L{a.difficulty} · {a.project_title} · {new Date(a.answered_at).toLocaleDateString()}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {mastery && mastery.improvement.points.length > 1 && (
+              <p className="mt-3 text-[11px] text-neutral-600">
+                Learning trend: <b>{mastery.improvement.direction}</b> (score Δ {mastery.improvement.delta_score >= 0 ? '+' : ''}{mastery.improvement.delta_score} over last {mastery.improvement.window} attempts)
+              </p>
+            )}
+          </section>
+        </div>
       </main>
     </div>
   );

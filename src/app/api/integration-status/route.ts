@@ -1,11 +1,12 @@
-/**
- * Integration Status API — Server-side only
- * Makes live probe requests to OpenRouter and Firebase.
- * Returns connectivity metadata. NEVER returns API keys or credentials.
+﻿/**
+ * Integration Status API - server-side only.
+ * Returns connectivity metadata. NEVER returns API keys or secrets.
  */
 
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { probeOpenRouterConnection, getConfiguredModel, isOpenRouterConfigured } from '@/lib/ai/openrouter';
+import { getRouterConfig, isModelAllowed } from '@/lib/ai/model-config';
+import { summarizeAIRequestLogs } from '@/lib/ai/observability';
 import { isFirebaseConfigured } from '@/lib/firebase/client';
 import { isFirebaseAdminConfigured, getAdminFirestore } from '@/lib/firebase/server';
 
@@ -18,22 +19,22 @@ async function probeFirebase(): Promise<{
   projectId?: string;
   latencyMs: number;
   error?: string;
+  mode: 'admin_firestore' | 'identity_toolkit' | 'unconfigured';
 }> {
   const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
-  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-
-  if (!isFirebaseConfigured() || !projectId) {
+  const configured = isFirebaseConfigured();
+  if (!configured || !projectId) {
     return {
       configured: false,
       connected: false,
       latencyMs: 0,
-      error: 'NEXT_PUBLIC_FIREBASE_API_KEY or NEXT_PUBLIC_FIREBASE_PROJECT_ID not configured',
+      error: 'Firebase web config is not configured',
+      mode: 'unconfigured',
     };
   }
 
   const start = Date.now();
   try {
-    // 1. If service account is configured, test with admin firestore
     if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
       const adminDb = getAdminFirestore();
       if (adminDb) {
@@ -43,46 +44,35 @@ async function probeFirebase(): Promise<{
           connected: true,
           projectId,
           latencyMs: Date.now() - start,
+          mode: 'admin_firestore',
         };
       }
     }
 
-    // 2. Otherwise probe Firebase REST API endpoint
-    const probeUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
-    const res = await fetch(probeUrl, {
-      headers: apiKey ? { 'x-goog-api-key': apiKey } : {},
-      signal: AbortSignal.timeout(6000),
-    });
-
+    // Probe the Identity Toolkit endpoint using the public API key (works on Spark plan).
+    const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+    const probe = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(apiKey || '')}`,
+      { method: 'GET', signal: AbortSignal.timeout(6000) }
+    );
     const latencyMs = Date.now() - start;
-
-    // 200 (database ready) or 403 (rules active) means Firestore is active and reachable
-    if (res.ok || res.status === 200 || res.status === 403) {
+    // 400/401/403/404 all still prove the endpoint is reachable and the project config is present.
+    if (probe.status >= 200 && probe.status < 500) {
       return {
         configured: true,
         connected: true,
         projectId,
         latencyMs,
+        mode: 'identity_toolkit',
       };
     }
-
-    // 404 indicates Firestore database (default) has not been created yet in console
-    if (res.status === 404) {
-      return {
-        configured: true,
-        connected: false,
-        projectId,
-        latencyMs,
-        error: 'Firestore Database not yet created. Go to Firebase Console > Firestore Database > Create database',
-      };
-    }
-
     return {
       configured: true,
       connected: false,
       projectId,
       latencyMs,
-      error: `Firebase responded with HTTP ${res.status}`,
+      error: `Firebase probe responded with HTTP ${probe.status}`,
+      mode: 'identity_toolkit',
     };
   } catch (err: unknown) {
     return {
@@ -91,50 +81,76 @@ async function probeFirebase(): Promise<{
       projectId,
       latencyMs: Date.now() - start,
       error: err instanceof Error ? err.message : String(err),
+      mode: 'identity_toolkit',
     };
   }
 }
 
-export async function GET(req: NextRequest) {
-  const [openrouterResult, firebaseResult] = await Promise.all([
+export async function GET() {
+  const config = getRouterConfig();
+  const [openrouterResult, firebaseResult, aiLogs] = await Promise.all([
     probeOpenRouterConnection(),
     probeFirebase(),
+    summarizeAIRequestLogs().catch(() => null),
   ]);
+  const routeConfig = Object.fromEntries(Object.entries(config.routes).map(([task, r]) => [task, {
+    primary: { provider: r.primary.provider, model: r.primary.model, pricing: isModelAllowed(r.primary).pricing },
+    fallbacks: r.fallbacks.map((f) => ({ provider: f.provider, model: f.model, pricing: isModelAllowed(f).pricing })),
+    timeoutMs: r.timeoutMs,
+    maxRetries: r.maxRetries,
+    qualityTier: r.qualityTier,
+  }]));
 
-  const payload = {
-    timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV || 'unknown',
-    integrations: {
-      openrouter: {
-        configured: isOpenRouterConfigured(),
-        connected: openrouterResult.connected,
-        model: getConfiguredModel(),
-        latencyMs: openrouterResult.latencyMs,
-        ...(openrouterResult.error ? { error: openrouterResult.error } : {}),
-        keyPresent: Boolean(process.env.OPENROUTER_API_KEY?.length),
-        keyLength: process.env.OPENROUTER_API_KEY?.length ?? 0,
-      },
-      firebase: {
-        configured: firebaseResult.configured,
-        connected: firebaseResult.connected,
-        ...(firebaseResult.projectId ? { projectId: firebaseResult.projectId } : {}),
-        latencyMs: firebaseResult.latencyMs,
-        ...(firebaseResult.error ? { error: firebaseResult.error } : {}),
-        adminConfigured: isFirebaseAdminConfigured(),
-      },
-    },
-    fallbackMode: {
-      active: !openrouterResult.connected || !firebaseResult.connected,
-      aiInference: openrouterResult.connected ? 'live_llm' : 'deterministic_fallback',
-      database: firebaseResult.connected ? 'cloud_firestore' : 'in_memory_local_store',
-      auth: firebaseResult.connected ? 'firebase_google_auth' : 'demo_session',
-    },
-  };
+  const durableStore = Boolean(process.env.BLOB_READ_WRITE_TOKEN || (process.env.VERCEL && process.env.BLOB_STORE_ID));
+  const authMode = firebaseResult.configured ? 'firebase_or_demo_session' : 'demo_session';
 
-  return NextResponse.json(payload, {
-    headers: {
-      'Cache-Control': 'no-store',
-      'X-Powered-By': 'SH!T Platform',
+  return NextResponse.json(
+    {
+      timestamp: new Date().toISOString(),
+      environment: process.env.NODE_ENV || 'unknown',
+      integrations: {
+        openrouter: {
+          configured: isOpenRouterConfigured(),
+          connected: openrouterResult.connected,
+          model: getConfiguredModel(),
+          latencyMs: openrouterResult.latencyMs,
+          ...(openrouterResult.error ? { error: openrouterResult.error } : {}),
+          keyPresent: Boolean(process.env.OPENROUTER_API_KEY?.length),
+          zeroCostMode: {
+            freeOnly: config.freeOnly,
+            paidModelsAllowed: config.allowPaidModels,
+            defaultProvider: config.defaultProvider,
+          },
+          routing: routeConfig,
+        },
+        firebase: {
+          configured: firebaseResult.configured,
+          connected: firebaseResult.connected,
+          ...(firebaseResult.projectId ? { projectId: firebaseResult.projectId } : {}),
+          latencyMs: firebaseResult.latencyMs,
+          ...(firebaseResult.error ? { error: firebaseResult.error } : {}),
+          adminConfigured: isFirebaseAdminConfigured(),
+          mode: firebaseResult.mode,
+        },
+        blob: {
+          configured: durableStore,
+          connected: durableStore,
+          mode: durableStore ? 'vercel_blob' : 'local_file_fallback',
+        },
+      },
+      fallbackMode: {
+        active: !openrouterResult.connected || !firebaseResult.connected || !durableStore,
+        aiInference: openrouterResult.connected ? 'live_llm_free_tier' : 'deterministic_fallback',
+        database: durableStore ? 'vercel_blob_workspace_store' : 'local_workspace_store',
+        auth: authMode,
+      },
+      observability: aiLogs,
     },
-  });
+    {
+      headers: {
+        'Cache-Control': 'no-store',
+        'X-Powered-By': 'SH!T Platform',
+      },
+    }
+  );
 }

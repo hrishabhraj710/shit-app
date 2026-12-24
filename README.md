@@ -28,7 +28,7 @@
 - **Frontend**: Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Lucide React icons.
 - **Backend**: Next.js Route Handlers, Server Actions, Server-side Document Parser (`unpdf`, `mammoth`, `xlsx`).
 - **Database & Auth**: Firebase Authentication (Google Sign-In & Session Verification), Cloud Firestore (Spark free plan), Firebase Admin SDK (`firebase-admin`), and Firestore Security Rules (`firestore.rules`).
-- **AI Orchestration**: OpenRouter API with configurable models (`OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct`), structured JSON outputs, deterministic adaptive engine, and live contextual explanation endpoints.
+- **AI Orchestration (zero-cost default)**: OpenRouter as the primary AI gateway using one API key across all OpenRouter models. Defaults are task-routed **free-tier** models (`:free`, $0 inference). Paid models are blocked unless explicitly enabled. Deterministic fallback engines run when free AI is unavailable.
 - **Hosting**: Vercel & GitHub.
 
 ---
@@ -49,9 +49,13 @@ cp .env.example .env.local
 
 Configure your environment variables:
 ```env
-# OpenRouter AI Configuration (Server-Side)
+# OpenRouter AI Configuration (Server-side, zero-cost default)
 OPENROUTER_API_KEY=sk-or-v1-your-key-here
-OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct
+OPENROUTER_MODEL=google/gemma-4-31b-it:free
+OPENROUTER_MODEL_FAST=liquid/lfm-3-1.7b:free
+OPENROUTER_MODEL_REASONING=z-ai/glm-5.3:free
+AI_FREE_ONLY=true
+AI_ALLOW_PAID_MODELS=false
 
 # Firebase Client Configuration (Free Spark Plan)
 NEXT_PUBLIC_FIREBASE_API_KEY=your_firebase_api_key

@@ -6,9 +6,23 @@
     "dev": "next dev --webpack",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "eval": "npx tsx scripts/run-evals.ts full",
+    "test:e2e": "playwright test",
+    "eval:questions": "npx tsx scripts/run-evals.ts question_generation",
+    "eval:grading": "npx tsx scripts/run-evals.ts answer_grading",
+    "eval:adaptive": "npx tsx scripts/run-evals.ts adaptive",
+    "eval:regression": "npx tsx scripts/run-evals.ts regression",
+    "eval:models": "npx tsx scripts/run-model-benchmark.ts",
+    "eval:ci": "npx tsx scripts/run-evals.ts regression",
+    "verify:free-models": "npx tsx scripts/verify-free-models.ts",
+    "probe:free-models": "npx tsx scripts/probe-free-models.ts"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.0",
     "clsx": "^2.1.1",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
@@ -19,9 +33,11 @@
     "react-dom": "19.3.0",
     "tailwind-merge": "^3.7.0",
     "unpdf": "^1.9.1",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
@@ -31,6 +47,8 @@
     "eslint-config-next": "16.4.6",
     "postcss": "^8.5.33",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "tsx": "^4.23.16",
+    "typescript": "^5",
+    "vitest": "^3.2.7"
   }
 }
