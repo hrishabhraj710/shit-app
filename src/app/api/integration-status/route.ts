@@ -36,7 +36,7 @@ async function probeFirebase(): Promise<{
   const start = Date.now();
   try {
     if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-      const adminDb = getAdminFirestore();
+      const adminDb = await getAdminFirestore();
       if (adminDb) {
         await adminDb.collection('users').limit(1).get();
         return {

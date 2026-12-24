@@ -1,71 +1,61 @@
-﻿import { initializeApp, getApps, cert, App } from 'firebase-admin/app';
-import { getAuth, Auth } from 'firebase-admin/auth';
-import { getFirestore, Firestore } from 'firebase-admin/firestore';
+﻿type FirebaseAdminApp = import('firebase-admin/app').App;
+type FirebaseAdminAuth = import('firebase-admin/auth').Auth;
+type FirebaseAdminFirestore = import('firebase-admin/firestore').Firestore;
 
-let adminApp: App | null = null;
+let adminAppPromise: Promise<FirebaseAdminApp | null> | null = null;
 
 export function isFirebaseAdminConfigured(): boolean {
-  return Boolean(
-    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
-    (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-      !process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID.includes('your-firebase-project'))
-  );
+  return Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
 }
 
-export function getAdminApp(): App | null {
-  const existingApps = getApps();
-  if (existingApps.length > 0) {
-    return existingApps[0];
-  }
-
+/**
+ * Load Firebase Admin SDK lazily and only when service-account credentials are configured.
+ * Importing firebase-admin statically breaks serverless runtimes (jwks-rsa -> jose ESM),
+ * while Identity Toolkit REST handles verification for the default Spark-tier setup.
+ */
+async function getAdminApp(): Promise<FirebaseAdminApp | null> {
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
-  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
-
-  if (serviceAccountJson) {
-    try {
-      const parsed = JSON.parse(serviceAccountJson);
-      adminApp = initializeApp({
-        credential: cert(parsed),
-        projectId: parsed.project_id || projectId,
-      });
-      return adminApp;
-    } catch (err) {
-      console.warn('[Firebase Admin] Error parsing FIREBASE_SERVICE_ACCOUNT_KEY:', err);
-    }
+  if (!serviceAccountJson) return null;
+  if (!adminAppPromise) {
+    adminAppPromise = (async () => {
+      try {
+        const [{ initializeApp, getApps, cert }] = await Promise.all([
+          import('firebase-admin/app'),
+        ]);
+        const existingApps = getApps();
+        if (existingApps.length > 0) return existingApps[0];
+        const parsed = JSON.parse(serviceAccountJson);
+        return initializeApp({
+          credential: cert(parsed),
+          projectId: parsed.project_id || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+        });
+      } catch (err) {
+        console.warn('[Firebase Admin] initialization failed:', err);
+        return null;
+      }
+    })();
   }
-
-  if (projectId && !projectId.includes('your-firebase-project')) {
-    try {
-      adminApp = initializeApp({
-        projectId,
-      });
-      return adminApp;
-    } catch (err) {
-      console.warn('[Firebase Admin] Initialized without credentials for project:', projectId, err);
-    }
-  }
-
-  return null;
+  return adminAppPromise;
 }
 
-export function getAdminAuth(): Auth | null {
-  const app = getAdminApp();
+export async function getAdminAuth(): Promise<FirebaseAdminAuth | null> {
+  if (!isFirebaseAdminConfigured()) return null;
+  const app = await getAdminApp();
   if (!app) return null;
   try {
+    const { getAuth } = await import('firebase-admin/auth');
     return getAuth(app);
   } catch {
     return null;
   }
 }
 
-export function getAdminFirestore(): Firestore | null {
-  // Firestore Admin SDK requires service-account credentials; initializing with
-  // projectId only produces unhandled "Could not load default credentials" errors
-  // on background reads. Identity Toolkit handles auth verification without it.
-  if (!process.env.FIREBASE_SERVICE_ACCOUNT_KEY) return null;
-  const app = getAdminApp();
+export async function getAdminFirestore(): Promise<FirebaseAdminFirestore | null> {
+  if (!isFirebaseAdminConfigured()) return null;
+  const app = await getAdminApp();
   if (!app) return null;
   try {
+    const { getFirestore } = await import('firebase-admin/firestore');
     return getFirestore(app);
   } catch {
     return null;
@@ -82,8 +72,8 @@ export interface FirebaseIdentity {
 }
 
 async function verifyViaAdmin(token: string): Promise<FirebaseIdentity | null> {
-  if (!process.env.FIREBASE_SERVICE_ACCOUNT_KEY) return null;
-  const auth = getAdminAuth();
+  if (!isFirebaseAdminConfigured()) return null;
+  const auth = await getAdminAuth();
   if (!auth) return null;
   try {
     const decoded = await auth.verifyIdToken(token, true);

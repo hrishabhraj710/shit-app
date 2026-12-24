@@ -223,7 +223,7 @@ async function writeWorkspaceToDisk(userId: string, state: WorkspaceState): Prom
 }
 
 async function readWorkspaceFromFirestoreLegacy(userId: string): Promise<WorkspaceState | null> {
-  const db = getAdminFirestore();
+  const db = await getAdminFirestore();
   if (!db) return null;
   try {
     const userRef = db.collection('users').doc(userId);
