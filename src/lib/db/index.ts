@@ -166,7 +166,10 @@ async function readBlobWorkspace(pathname: string, userId: string, access: 'priv
     useCache: false,
     ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
   });
-  if (!result || result.statusCode !== 200 || !result.stream) return null;
+  if (!result || result.statusCode !== 200 || !result.stream) {
+    console.warn('[workspace] blob get miss:', access, result?.statusCode ?? 'no-result');
+    return null;
+  }
   const text = await new Response(result.stream).text();
   const parsed = JSON.parse(text) as WorkspaceState;
   return { state: normalizeWorkspace(parsed, userId), url: result.blob.url };
@@ -214,6 +217,7 @@ async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Prom
       cacheControlMaxAge: 0,
       ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
     });
+    console.warn('[workspace] blob put ok:', new URL(result.url).hostname);
     workspaceMeta.set(userId, { url: result.url });
   } catch (err) {
     console.warn('[workspace] blob write failed:', sanitizeBlobError(err));
