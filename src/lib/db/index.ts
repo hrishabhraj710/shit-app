@@ -172,6 +172,11 @@ async function readBlobWorkspace(pathname: string, userId: string, access: 'priv
   return { state: normalizeWorkspace(parsed, userId), url: result.blob.url };
 }
 
+function sanitizeBlobError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.slice(0, 200).replace(/[A-Za-z0-9_-]{30,}/g, '[redacted]');
+}
+
 async function readWorkspaceFromBlob(userId: string): Promise<WorkspaceState | null> {
   if (!isBlobConfigured()) return null;
   const pathname = workspacePath(userId);
@@ -182,6 +187,12 @@ async function readWorkspaceFromBlob(userId: string): Promise<WorkspaceState | n
     readBlobWorkspace(pathname, userId, 'private'),
     readBlobWorkspace(pathname, userId, 'public'),
   ]);
+  if (privateSettled.status === 'rejected') {
+    console.warn('[workspace] private blob read failed:', sanitizeBlobError(privateSettled.reason));
+  }
+  if (legacySettled.status === 'rejected') {
+    console.warn('[workspace] legacy public blob read failed:', sanitizeBlobError(legacySettled.reason));
+  }
   const result =
     (privateSettled.status === 'fulfilled' ? privateSettled.value : null) ||
     (legacySettled.status === 'fulfilled' ? legacySettled.value : null);
@@ -194,15 +205,20 @@ async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Prom
   if (!isBlobConfigured()) return;
   const pathname = workspacePath(userId);
   const body = JSON.stringify(state);
-  const result = await put(pathname, body, {
-    access: 'private',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: 'application/json; charset=utf-8',
-    cacheControlMaxAge: 0,
-    ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
-  });
-  workspaceMeta.set(userId, { url: result.url });
+  try {
+    const result = await put(pathname, body, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: 'application/json; charset=utf-8',
+      cacheControlMaxAge: 0,
+      ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
+    });
+    workspaceMeta.set(userId, { url: result.url });
+  } catch (err) {
+    console.warn('[workspace] blob write failed:', sanitizeBlobError(err));
+    throw err;
+  }
 }
 
 async function readWorkspaceFromDisk(userId: string): Promise<WorkspaceState | null> {
