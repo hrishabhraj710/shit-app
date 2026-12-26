@@ -62,6 +62,11 @@ describe('Firebase Auth error normalization', () => {
     expect(redactSecrets(`error with ${API_KEY}`)).toContain('[REDACTED_API_KEY]');
   });
 
+  it('preserves safe localized messages when wrapped in an Error', () => {
+    const friendly = getAuthErrorMessage({ code: 'auth/configuration-not-found' }, 'login');
+    expect(getAuthErrorMessage(new Error(friendly), 'login')).toBe(friendly);
+  });
+
   it('never leaks secrets, raw codes or stack traces in user-facing messages', () => {
     const raw = new Error(`Request to https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${API_KEY} failed with ${ID_TOKEN}\n    at internalFunction (server.ts:42:11)`);
     const msg = getAuthErrorMessage(raw, 'signup');

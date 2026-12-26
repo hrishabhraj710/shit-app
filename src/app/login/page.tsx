@@ -81,7 +81,8 @@ function AuthContent() {
 
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-        throw new Error(getAuthErrorMessage(data.code || data.error, 'google'));
+        setErrorMessage(getAuthErrorMessage(data.code || data.error, 'google'));
+        return;
       }
 
       router.push('/dashboard');
@@ -114,7 +115,9 @@ function AuthContent() {
 
       const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       if (!res.ok) {
-        throw new Error(getAuthErrorMessage(data.code || data.error, activeTab === 'signup' ? 'signup' : 'login'));
+        setErrorMessage(getAuthErrorMessage(data.code || data.error, activeTab === 'signup' ? 'signup' : 'login'));
+        setIsLoading(false);
+        return;
       }
 
       router.push('/dashboard');

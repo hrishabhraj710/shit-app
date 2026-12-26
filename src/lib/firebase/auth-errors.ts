@@ -135,6 +135,10 @@ export function getAuthErrorMessage(raw: unknown, context: AuthContext): string 
   if (code && AUTH_ERROR_MESSAGES[code]) {
     return AUTH_ERROR_MESSAGES[code];
   }
+  // Preserve already-localized safe messages if passed through an Error wrapper.
+  const text = describeRaw(raw);
+  const known = Object.values(AUTH_ERROR_MESSAGES).find((msg) => text.includes(msg));
+  if (known) return known;
   // A friendly response from our own API can be passed through if it contains no secrets.
   if (typeof raw === 'string' && !raw.startsWith('auth/')) {
     const clean = redactSecrets(raw);
