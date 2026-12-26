@@ -63,7 +63,7 @@ All tests below were executed against the live production application with synth
 | Protected route enforcement | **PASS** — logged-out `/dashboard` redirects to `/login?next=%2Fdashboard`; protected APIs return 401 |
 | Unauthorized API access | **PASS** — `/api/projects` 401; `/api/admin/ai-quality` 403 |
 | Cross-user isolation | **PASS** — user B could not load user A's project (`Project not found`, no data leaked) |
-| Google OAuth | **PASS (live)** — Firebase popup completed with authorized Google account; Google user created in Firebase Auth; post-fix app session verified (see below) |
+| Google OAuth | **PASS (live)** — Firebase popup completed with authorized Google account; Google user created in Firebase Auth; redirected to `/dashboard`, `/api/auth/me` returned real Google user, reload persisted, Sign Out cleared session (section 10) |
 | Friendly error messages (UI) | **PASS** — safe localized messages shown; no API keys, tokens, or stack traces |
 
 ## 7. Free-tier policy
@@ -72,12 +72,17 @@ All tests below were executed against the live production application with synth
 - **Actual costs incurred: $0.00.**
 
 ## 8. Deployment and Git
-- Production deployment: https://shit-app-seven.vercel.app/ (existing Vercel project `shit-app`, no new project).
-- Git commits: `f0d5279`, `fce512b`, `ce1712e` (prior safe-error/report commits), plus the auth-fix commit recorded below.
+- Production deployment: https://shit-app-seven.vercel.app/ (existing Vercel project `shit-app`, no new project; current deployment `dpl_C1Qb4noibpVmyPLRGbRrw8LjStaG`).
+- Git commits: `f0d5279`, `fce512b`, `ce1712e` (prior safe-error/report commits), `051baec` (Google OAuth + protected route fix and this report).
 - No force-push, no destructive operations, no secrets staged.
 
 ## 9. Verified vs not tested / remaining blockers
 - **Locally verified:** lint (0 errors, 33 existing warnings), TypeScript, 61/61 unit tests, 6/6 Playwright E2E, production webpack build.
 - **Production verified:** email signup, email login, Firebase user creation, session persistence across reload, logout, protected route redirect, unauthorized API rejection, cross-user isolation, cookie security attributes, friendly error handling, Google OAuth popup and session creation.
 - **Not tested:** authorized `/api/admin/ai-quality` positive access (secret token not exposed locally, unauthorized/bad-token 403 verified); forced Gemini→Groq fallback in production (unsafe to mutate production secrets); OpenRouter live inference (existing key quota-blocked 429); SMS/phone/anonymous providers (not enabled).
-- **Cleanup:** synthetic test accounts created during verification are removed only by explicit localId; real user accounts were never modified or deleted.
+- **Cleanup:** all 7 synthetic `@example.com` test accounts created during verification were deleted by explicit `localId` via Identity Toolkit Admin API; the real Google user account (`hrishabhraj710@gmail.com`) and all existing data were never deleted or modified.
+
+## 10. Final production deployment & Git reference
+- Production deployment (Ready, Current): `https://shit-o21ui08ek-hrishabh7.vercel.app` (deployment ID `dpl_C1Qb4noibpVmyPLRGbRrw8LjStaG`), aliased to https://shit-app-seven.vercel.app/.
+- Auth repair commit pushed to `origin/main`: `051baec` — `Fix Google OAuth session payload and enforce protected route redirects` (parent `ce1712e`; prior safe-error commits `f0d5279`, `fce512b`).
+- Google OAuth post-fix live result: popup consent completed for `hrishabhraj710@gmail.com`, redirected to `/dashboard`, `/api/auth/me` returned Firebase UID `oYhOJFFwNgUWNarkhY0HAfyBTto2` with `is_demo: false`; reload persisted; Sign Out cleared session (`authenticated: false`) and `/dashboard` redirected to `/login?next=%2Fdashboard`.

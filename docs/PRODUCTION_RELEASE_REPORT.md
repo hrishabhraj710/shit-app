@@ -11,13 +11,15 @@
   - `36857dd` — `Add production release report`
   - `f0d5279` — `Fix Firebase auth error handling and redact diagnostics`
   - `fce512b` — `Preserve localized Firebase auth errors in login UI`
-- Latest local/remote HEAD at report time: `fce512b`
+  - `ce1712e` — `Update release report with Firebase auth root cause`
+  - `051baec` — `Fix Google OAuth session payload and enforce protected route redirects`
+- Latest local/remote HEAD at report time: `051baec`
 
 ## 3. Vercel deployment identifier
 - Vercel project: `hrishabh7/shit-app` (existing linked project `prj_G7nFadGELxxJLnwciNHJAQOCBfL6`)
-- Latest production deployment (Ready, Current): `shit-mzj67xmij-hrishabh7.vercel.app`
-  - Deployment ID (inspect): `dpl_rcFiX8PpxrJEwprQ31oZiZ746Wpn`
-  - URL: https://shit-mzj67xmij-hrishabh7.vercel.app
+- Latest production deployment (Ready, Current): `shit-o21ui08ek-hrishabh7.vercel.app`
+  - Deployment ID (inspect): `dpl_C1Qb4noibpVmyPLRGbRrw8LjStaG`
+  - URL: https://shit-o21ui08ek-hrishabh7.vercel.app
 - Previous production deployment during this release: `shit-7ajmoo8sv-hrishabh7.vercel.app` (Ready)
 
 ## 4. Deployment timestamp
@@ -68,7 +70,7 @@ Local checks (passed):
 ### Production API E2E (https://shit-app-seven.vercel.app/)
 - Homepage/login/dashboard routes: HTTP 200.
 - Demo signup: PASS (`/api/auth/signup` mode=demo).
-- Real email/password signup and login: **BLOCKED by external Firebase project configuration**. Firebase Authentication (Identity Toolkit) is not enabled for project `shit-app-dcf1b`: all Identity Toolkit endpoints (`accounts:signUp`, `accounts:signInWithPassword`, `accounts:lookup`) return `CONFIGURATION_NOT_FOUND`, and the Firebase JS SDK returns `auth/configuration-not-found`. Vercel Firebase public env matches local exactly (not an env mismatch). After commits `f0d5279` / `fce512b`, production returns a safe 503 with an actionable message instead of the generic error. Google OAuth shows the same `auth/configuration-not-found` error until Firebase Console enables Authentication and providers.
+- Real email/password signup and login: **PASS** after Firebase Authentication was provisioned for project `shit-app-dcf1b` via the supported Firebase CLI auth deployment and Authorized domains API (see `docs/FIREBASE_AUTH_PRODUCTION_REPORT.md`). Verified real Firebase user creation, `/api/auth/me`, session cookie attributes, reload persistence, logout, friendly duplicate/wrong-password errors, and cross-user isolation. Google OAuth also passes live end-to-end (`051baec`).
 - Resume upload (PDF): PASS (`/api/upload`, `analysis_source:"ai"`, project extracted).
 - Practice session creation: PASS (`/api/practice/session`, adaptive, questions generated).
 - Question generation: PASS; production sample included AI-generated MCQs (`generation_source:"ai"`) and also deterministic fallbacks for some questions (expected under fallback policy).
@@ -99,7 +101,8 @@ Local checks (passed):
 - Cross-user isolation check passed (other demo user could not start session on first user’s project).
 
 ## 14. Outstanding issues
-- **Production blocker (requires Firebase Console action):** Firebase Authentication is not enabled for project `shit-app-dcf1b` (`CONFIGURATION_NOT_FOUND` / `auth/configuration-not-found` on every Identity Toolkit call and on Google popup). Required actions in Firebase Console: (1) Build → Authentication → Get started; (2) Sign-in method → enable Email/Password and Google (with support email); (3) Settings → Authorized domains → add `shit-app-seven.vercel.app`; (4) Google Cloud console → verify Identity Toolkit API is enabled and Web API key restrictions allow `identitytoolkit.googleapis.com` and the production referrer. No app/Vercel env correction can substitute for this. Code-side safe error handling was deployed (`f0d5279`, `fce512b`), but real email/password and Google auth remain unverified until this is enabled.
+- **Resolved:** Firebase Authentication root cause (`CONFIGURATION_NOT_FOUND` from unprovisioned Identity Toolkit config) fixed by enabling Email/Password + Google via `firebase deploy --only auth` and adding `shit-app-seven.vercel.app` to authorized domains; Google OAuth payload bug and protected-route redirect fixed in `051baec`. Full results in `docs/FIREBASE_AUTH_PRODUCTION_REPORT.md`.
+- **Remaining unverified (non-blocking):** authorized `/api/admin/ai-quality` positive access (secret token not available locally), forced Gemini→Groq fallback in production (unsafe to force by mutating prod secrets), OpenRouter live inference (existing key quota-blocked 429).
 - OpenRouter free-tier live inference is quota-blocked (429) on current key/day.
 - Some Gemini free models (3.6/3.8/3.1-flash-lite/4-hydrogen/helium) timed out or were unavailable during live checks; default set to verified `gemini-3.5-flash-lite`.
 - Authorized admin dashboard positive auth not production-verified (token secret not available locally; endpoint correctly denies unauthorized).
@@ -141,8 +144,8 @@ Local checks (passed):
 - any paid model override
 
 ## 17. Final production readiness status
-- **Status: Production deployed with safe auth error handling; real Firebase Authentication is blocked by external Firebase project configuration.**
-- Production deployment is Ready on existing Vercel project (`shit-mzj67xmij-hrishabh7.vercel.app`, `dpl_rcFiX8PpxrJEwprQ31oZiZ746Wpn`) and aliased to https://shit-app-seven.vercel.app/.
-- Verified working in production: app load, demo auth/session cookie attributes/logout, resume upload/analysis, AI question generation (Gemini), answer evaluation, session progression, mastery/history endpoints, persistence, user isolation, zero-cost policy flags, admin unauthorized blocking, safe localized Firebase auth error messages.
-- Blocked externally: real Firebase email/password and Google authentication (Firebase Auth not enabled for `shit-app-dcf1b`, `CONFIGURATION_NOT_FOUND` / `auth/configuration-not-found`), authorized admin positive access (secret token not available locally), forced Gemini->Groq fallback in production (unsafe to force by mutating prod secrets), OpenRouter live inference (quota-blocked 429).
-- No secrets were committed or printed. No force-push/destructive operations performed.
+- **Status: Production deployed and fully verified, including real Firebase email/password and Google authentication.**
+- Production deployment is Ready on existing Vercel project (`shit-o21ui08ek-hrishabh7.vercel.app`, `dpl_C1Qb4noibpVmyPLRGbRrw8LjStaG`) and aliased to https://shit-app-seven.vercel.app/.
+- Verified working in production: app load, real email signup/login, Google OAuth, Firebase user creation, session cookie attributes, reload persistence, logout, protected-route redirects, resume upload/analysis, AI question generation (Gemini), answer evaluation, session progression, mastery/history endpoints, persistence, user isolation, zero-cost policy flags, admin unauthorized blocking, safe localized Firebase auth error messages.
+- Not production-verified (non-blocking): authorized admin positive access (secret token not available locally), forced Gemini→Groq fallback in production (unsafe to force by mutating prod secrets), OpenRouter live inference (quota-blocked 429).
+- Firebase remains on Spark (billing disabled, $0 cost). No secrets were committed or printed. No force-push/destructive operations performed.
