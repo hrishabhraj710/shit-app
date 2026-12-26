@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { DataRepository } from '@/lib/db';
 import { attachSessionCookie, AuthUser } from '@/lib/auth';
 import { verifyFirebaseIdToken, signInWithEmailPassword } from '@/lib/firebase/server';
+import { authErrorResponse } from '@/lib/firebase/auth-error-response';
+import { redactSecrets } from '@/lib/firebase/auth-errors';
 import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
 
 const bodySchema = z
@@ -90,16 +92,7 @@ export async function POST(req: NextRequest) {
       try {
         authData = await signInWithEmailPassword({ email: body.email, password: body.password });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Authentication failed';
-        const safe =
-          /INVALID_PASSWORD|INVALID_LOGIN_CREDENTIALS|EMAIL_NOT_FOUND/.test(message)
-            ? 'Invalid email or password.'
-            : /TOO_MANY_ATTEMPTS_TRY_LATER/.test(message)
-              ? 'Too many attempts. Please try again later.'
-              : /USER_DISABLED/.test(message)
-                ? 'This account is disabled.'
-                : 'Unable to sign in. Please check your credentials.';
-        return NextResponse.json({ error: safe }, { status: 401 });
+        return authErrorResponse(err, 'login');
       }
       if (!authData?.idToken || !authData.localId) {
         return NextResponse.json({ error: 'Authentication failed' }, { status: 401 });
@@ -138,7 +131,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: 'Missing credentials' }, { status: 400 });
   } catch (err) {
-    console.error('[auth/login] error:', err);
-    return NextResponse.json({ error: 'Authentication failed' }, { status: 500 });
+    console.error('[auth/login] error:', redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
+    return NextResponse.json({ error: 'Unable to sign in. Please check your credentials.' }, { status: 500 });
   }
 }

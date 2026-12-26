@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Sparkles, ArrowRight, Lock, Mail, User, AlertCircle, Loader2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
+import { getAuthErrorMessage, logAuthDiagnostic } from '@/lib/firebase/auth-errors';
 
 function isFirebaseConfigured(): boolean {
   return Boolean(
@@ -79,15 +80,15 @@ function AuthContent() {
       });
 
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Failed to synchronize Firebase session');
+        const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        throw new Error(getAuthErrorMessage(data.code || data.error, 'google'));
       }
 
       router.push('/dashboard');
       router.refresh();
     } catch (err: unknown) {
-      console.error('Google sign-in error:', err);
-      setErrorMessage(err instanceof Error ? err.message : 'Google sign-in failed');
+      logAuthDiagnostic(err, 'google');
+      setErrorMessage(getAuthErrorMessage(err, 'google'));
     } finally {
       setIsGoogleLoading(false);
     }
@@ -111,15 +112,15 @@ function AuthContent() {
         body: JSON.stringify(payload),
       });
 
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       if (!res.ok) {
-        throw new Error(data.error || 'Authentication failed');
+        throw new Error(getAuthErrorMessage(data.code || data.error, activeTab === 'signup' ? 'signup' : 'login'));
       }
 
       router.push('/dashboard');
       router.refresh();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Authentication error');
+      setErrorMessage(getAuthErrorMessage(err, activeTab === 'signup' ? 'signup' : 'login'));
       setIsLoading(false);
     }
   };

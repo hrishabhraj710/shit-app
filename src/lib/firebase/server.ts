@@ -1,4 +1,10 @@
-﻿type FirebaseAdminApp = import('firebase-admin/app').App;
+﻿import {
+  FirebaseAuthServiceError,
+  redactSecrets,
+  toFirebaseAuthCode,
+} from './auth-errors';
+
+type FirebaseAdminApp = import('firebase-admin/app').App;
 type FirebaseAdminAuth = import('firebase-admin/auth').Auth;
 type FirebaseAdminFirestore = import('firebase-admin/firestore').Firestore;
 
@@ -30,7 +36,7 @@ async function getAdminApp(): Promise<FirebaseAdminApp | null> {
           projectId: parsed.project_id || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
         });
       } catch (err) {
-        console.warn('[Firebase Admin] initialization failed:', err);
+        console.warn('[Firebase Admin] initialization failed:', redactSecrets(String(err)));
         return null;
       }
     })();
@@ -86,7 +92,7 @@ async function verifyViaAdmin(token: string): Promise<FirebaseIdentity | null> {
       provider: decoded.firebase?.sign_in_provider,
     };
   } catch (err) {
-    console.warn('[Firebase Admin] verifyIdToken failed:', err);
+    console.warn('[Firebase Admin] verifyIdToken failed:', redactSecrets(String(err)));
     return null;
   }
 }
@@ -117,7 +123,7 @@ async function verifyViaIdentityToolkit(token: string): Promise<FirebaseIdentity
       provider: 'firebase',
     };
   } catch (err) {
-    console.warn('[Firebase Auth REST] verify failed:', err);
+    console.warn('[Firebase Auth REST] verify failed:', redactSecrets(String(err)));
     return null;
   }
 }
@@ -128,26 +134,56 @@ export async function verifyFirebaseIdToken(token: string): Promise<FirebaseIden
   return verifyViaIdentityToolkit(token);
 }
 
+async function throwIdentityToolkitError(res: Response): Promise<never> {
+  const body = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string; errors?: Array<{ message?: string }> };
+  };
+  const reason =
+    body.error?.message ||
+    body.error?.errors?.map((e) => e.message).filter(Boolean).join(' ') ||
+    `HTTP ${res.status}`;
+  const code = toFirebaseAuthCode(reason) || 'auth/unknown';
+  console.warn('[Firebase Auth REST] rejected:', {
+    code,
+    status: res.status,
+    message: redactSecrets(reason).slice(0, 300),
+  });
+  throw new FirebaseAuthServiceError(code, res.status);
+}
+
+async function identityToolkitRequest(endpoint: string, body: Record<string, unknown>, timeoutMs = 10000): Promise<Response> {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+  if (!apiKey) throw new FirebaseAuthServiceError('auth/configuration-not-found', 503);
+  try {
+    return await fetch(
+      `https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+  } catch (err) {
+    const code = toFirebaseAuthCode(err) || 'auth/network-request-failed';
+    console.warn('[Firebase Auth REST] network failure:', {
+      code,
+      message: redactSecrets(String(err)).slice(0, 300),
+    });
+    throw new FirebaseAuthServiceError(code, 503);
+  }
+}
+
 export async function signInWithEmailPassword(params: {
   email: string;
   password: string;
 }): Promise<{ idToken: string; refreshToken: string; localId: string; email: string; displayName?: string } | null> {
-  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-  if (!apiKey) return null;
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: params.email, password: params.password, returnSecureToken: true }),
-      signal: AbortSignal.timeout(10000),
-    }
-  );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const message = (err as { error?: { message?: string } })?.error?.message || `Firebase sign-in failed (${res.status})`;
-    throw new Error(message);
-  }
+  const res = await identityToolkitRequest('accounts:signInWithPassword', {
+    email: params.email,
+    password: params.password,
+    returnSecureToken: true,
+  });
+  if (!res.ok) await throwIdentityToolkitError(res);
   return (await res.json()) as { idToken: string; refreshToken: string; localId: string; email: string; displayName?: string };
 }
 
@@ -156,31 +192,20 @@ export async function signUpWithEmailPassword(params: {
   password: string;
   displayName?: string;
 }): Promise<{ idToken: string; refreshToken: string; localId: string; email: string; displayName?: string } | null> {
-  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-  if (!apiKey) return null;
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: params.email, password: params.password, returnSecureToken: true }),
-      signal: AbortSignal.timeout(10000),
-    }
-  );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const message = (err as { error?: { message?: string } })?.error?.message || `Firebase sign-up failed (${res.status})`;
-    throw new Error(message);
-  }
+  const res = await identityToolkitRequest('accounts:signUp', {
+    email: params.email,
+    password: params.password,
+    returnSecureToken: true,
+  });
+  if (!res.ok) await throwIdentityToolkitError(res);
   const data = (await res.json()) as { idToken?: string; refreshToken?: string; localId?: string; email?: string; displayName?: string };
   if (params.displayName && data.idToken) {
     try {
-      await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:update?key=${encodeURIComponent(apiKey)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: data.idToken, displayName: params.displayName, returnSecureToken: false }),
-        signal: AbortSignal.timeout(8000),
-      });
+      await identityToolkitRequest('accounts:update', {
+        idToken: data.idToken,
+        displayName: params.displayName,
+        returnSecureToken: false,
+      }, 8000);
       data.displayName = params.displayName;
     } catch {
       // non-fatal

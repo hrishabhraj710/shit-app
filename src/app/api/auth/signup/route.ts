@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { DataRepository } from '@/lib/db';
 import { attachSessionCookie, AuthUser } from '@/lib/auth';
 import { verifyFirebaseIdToken, signUpWithEmailPassword } from '@/lib/firebase/server';
+import { authErrorResponse } from '@/lib/firebase/auth-error-response';
+import { redactSecrets } from '@/lib/firebase/auth-errors';
 import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
 
 const bodySchema = z
@@ -94,16 +96,7 @@ export async function POST(req: NextRequest) {
           displayName: body.name?.trim(),
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Sign-up failed';
-        const safe =
-          /EMAIL_EXISTS/.test(message)
-            ? 'An account with this email already exists. Sign in instead.'
-            : /WEAK_PASSWORD/.test(message)
-              ? 'Password should be at least 8 characters.'
-              : /INVALID_EMAIL/.test(message)
-                ? 'Please enter a valid email address.'
-                : 'Unable to create account. Please try again.';
-        return NextResponse.json({ error: safe }, { status: 400 });
+        return authErrorResponse(err, 'signup');
       }
 
       if (!authData?.idToken || !authData.localId) {
@@ -141,7 +134,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
   } catch (err) {
-    console.error('[auth/signup] error:', err);
-    return NextResponse.json({ error: 'Sign-up failed' }, { status: 500 });
+    console.error('[auth/signup] error:', redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
+    return NextResponse.json({ error: 'Unable to create account. Please try again.' }, { status: 500 });
   }
 }
