@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
 import IntegrationStatusPanel from '@/components/IntegrationStatusPanel';
+import ProtectedRouteGuard from '@/components/ProtectedRouteGuard';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -27,6 +28,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="min-h-full flex flex-col font-sans bg-[#F7F8FA] text-neutral-900 selection:bg-violet-100 selection:text-violet-900">
+        <ProtectedRouteGuard />
         {children}
         <IntegrationStatusPanel />
       </body>

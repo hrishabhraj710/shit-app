@@ -47,6 +47,23 @@ beforeAll(() => {
 });
 
 describe('Auth API safe error handling', () => {
+  it('accepts the Google OAuth login payload (mode + idToken) and creates a session', async () => {
+    mockVerify.mockResolvedValueOnce({
+      uid: 'google-uid-1',
+      email: 'google-user@example.com',
+      emailVerified: true,
+      name: 'Google User',
+      picture: 'https://example.com/avatar.png',
+      provider: 'google.com',
+    });
+    const res = await login(req('/api/auth/login', { mode: 'google', idToken: 'valid-id-token' }));
+    const data = (await res.json()) as { ok: boolean; user: { id: string; email: string } };
+    expect(res.status).toBe(200);
+    expect(data.ok).toBe(true);
+    expect(data.user).toMatchObject({ id: 'google-uid-1', email: 'google-user@example.com' });
+    expect(res.headers.get('set-cookie')).toContain('shit_session=');
+  });
+
   it('returns an actionable 503 for CONFIGURATION_NOT_FOUND on signup', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     mockSignUp.mockRejectedValueOnce(new FirebaseAuthServiceError('auth/configuration-not-found', 400));

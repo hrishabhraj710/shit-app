@@ -38,9 +38,17 @@ function GoogleIcon() {
   );
 }
 
+function safeNextPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) {
+    return '/dashboard';
+  }
+  return raw;
+}
+
 function AuthContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
   const [activeTab, setActiveTab] = useState<'login' | 'signup'>(() => (searchParams.get('tab') === 'signup' ? 'signup' : 'login'));
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -66,17 +74,12 @@ function AuthContent() {
       const result = await signInWithGoogle();
       if (!result) return;
 
-      const { user, idToken } = result;
+      const { idToken } = result;
 
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'google',
-          idToken,
-          email: user.email,
-          name: user.displayName || user.email?.split('@')[0] || 'Developer',
-        }),
+        body: JSON.stringify({ mode: 'google', idToken }),
       });
 
       if (!res.ok) {
@@ -85,7 +88,7 @@ function AuthContent() {
         return;
       }
 
-      router.push('/dashboard');
+      router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
       logAuthDiagnostic(err, 'google');
@@ -120,7 +123,7 @@ function AuthContent() {
         return;
       }
 
-      router.push('/dashboard');
+      router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
       setErrorMessage(getAuthErrorMessage(err, activeTab === 'signup' ? 'signup' : 'login'));
@@ -142,7 +145,7 @@ function AuthContent() {
         throw new Error('Failed to start demo session');
       }
 
-      router.push('/dashboard');
+      router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Demo access error');
