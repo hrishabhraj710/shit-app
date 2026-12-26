@@ -815,7 +815,12 @@ function groundGeneratedQuestion(
 
   if (type === 'multiple_choice' || responseFormat === 'multiple_choice') {
     responseFormat = 'multiple_choice';
-    const cleaned = Array.from(new Set(options.map((o) => normalizeWhitespace(o)).filter(Boolean)));
+    // Models sometimes embed "A) ..."/"B) ..." prefixes in option text; strip them so the UI's
+    // own A-D labels don't duplicate/conflict. Keep positional order because correct_option
+    // refers to option position (A-D), not embedded text labels.
+    const stripLabel = (o: string) => normalizeWhitespace(String(o || '')).replace(/^[A-D][\).:\-]\s+/i, '');
+    const cleanedRaw = options.map((o) => stripLabel(String(o || ''))).filter(Boolean);
+    const cleaned = Array.from(new Set(cleanedRaw));
     if (cleaned.length !== 4 || !correctOption || !['A', 'B', 'C', 'D'].includes(correctOption)) {
       return { ok: false, reason: 'invalid multiple choice options' };
     }
