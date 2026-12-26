@@ -31,11 +31,11 @@ function summarize(metrics: Metric[]): { score: number; passed: boolean; critica
   return { score, passed: criticalFailures.length === 0 && warnings.length === 0, criticalFailures, warnings };
 }
 
-function writeReport(report: EvalReport): string {
+function writeReport(report: EvalReport, publishLatest = true): string {
   const dir = reportsDir();
   const file = path.join(dir, `${report.id}.json`);
   fs.writeFileSync(file, JSON.stringify(report, null, 2));
-  fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(report, null, 2));
+  if (publishLatest) fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(report, null, 2));
   return file;
 }
 
@@ -64,12 +64,12 @@ export interface SuiteResult {
   regressions?: RegressionCheck[];
 }
 
-export async function runEvalSuite(suite: string, options: { repeats?: number; updateBaseline?: boolean } = {}): Promise<SuiteResult> {
+export async function runEvalSuite(suite: string, options: { repeats?: number; updateBaseline?: boolean; publishLatest?: boolean; modeLabel?: string } = {}): Promise<SuiteResult> {
   const started = Date.now();
   const ds = loadGoldenDataset();
   const noExternal = externalAICallsDisabled();
   const freeAvailable = !noExternal && isAIFeatureAvailable();
-  const executionMode = noExternal ? 'deterministic_forced' : freeAvailable ? 'free_model_optional' : 'deterministic_no_free_model';
+  const executionMode = options.modeLabel || (noExternal ? 'deterministic_forced' : freeAvailable ? 'free_model_optional' : 'deterministic_no_free_model');
   const repeats = Math.max(1, Math.min(10, options.repeats ?? Number(process.env.EVAL_REPEATS || 1)));
   const scoreSamples: number[] = [];
   const metricSamples: Record<string, number[]> = {};
@@ -161,7 +161,7 @@ export async function runEvalSuite(suite: string, options: { repeats?: number; u
         'Cost is $0 for verified OpenRouter :free models; other costs are estimated only when explicit rates are configured.',
       ],
     };
-    writeReport(report);
+    writeReport(report, options.publishLatest !== false);
     finalReport = report;
     if (options.updateBaseline && run === repeats - 1) {
       fs.mkdirSync(path.dirname(BASELINE_PATH), { recursive: true });

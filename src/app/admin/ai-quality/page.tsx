@@ -11,9 +11,26 @@ type EvalReport = {
   limitations?: string[];
   execution?: Record<string, unknown>;
 } | null;
+type ProviderSummary = {
+  total: number; successes: number; failures: number; successRate: number;
+  rateLimits: number; timeouts: number; authFailures: number; circuitOpens: number;
+  fallbackTriggers: number; avgLatencyMs: number; inputTokens: number; outputTokens: number;
+  totalTokens: number; totalCostUsd: number;
+};
+type ProviderAvailability = {
+  provider: string; label: string; configured: boolean; enabled: boolean; freeVerified: boolean;
+  activeModel: string; freeModels: string[]; docsUrl: string; reason?: string;
+};
+type ProviderHealth = {
+  provider: string; model: string; requests: number; successes: number; failures: number;
+  rateLimits: number; timeouts: number; circuitOpen: boolean; consecutiveFailures: number;
+  avgLatencyMs: number; totalTokens: number; estimatedCostUsd: number; lastErrorCategory?: string;
+};
 type Summary = {
   total: number; successRate: number; fallbackRate: number; avgLatencyMs: number;
   totalTokens?: number; totalCostUsd?: number; freeRequests?: number; paidRequests?: number; unknownCostRequests?: number;
+  blockedPaidRequests?: number; deterministicFallbacks?: number; rateLimitErrors?: number; timeoutErrors?: number;
+  byProvider?: Record<string, ProviderSummary>;
   byModel?: Record<string, { total: number; successRate: number; fallbackRate: number; avgLatencyMs: number; totalTokens: number; totalCostUsd: number; pricingTier?: string }>;
   byTask?: Record<string, { total: number; successRate: number; fallbackRate: number; avgLatencyMs: number; avgTokens: number }>;
 };
@@ -27,7 +44,13 @@ type StatBlock = Record<string, { mean: number; stdDev: number; ci95: [number, n
 type DashboardData = {
   generatedAt?: string;
   auth?: { mode: string };
-  zeroCost?: { freeOnly: boolean; paidModelsAllowed: boolean; defaultProvider: string; paidRequestsLogged: number; freeRequestsLogged: number; unknownCostRequestsLogged: number };
+  zeroCost?: {
+    freeOnly: boolean; paidModelsAllowed: boolean; defaultProvider: string; activeProvider: string; activeModel: string;
+    paidRequestsLogged: number; blockedPaidRequestsLogged: number; freeRequestsLogged: number; unknownCostRequestsLogged: number;
+    deterministicFallbacks: number; rateLimitErrors: number; timeoutErrors: number;
+    fallbackRate: number; totalTokens: number; estimatedCostUsd: number;
+  };
+  providers?: { availability: ProviderAvailability[]; health: ProviderHealth[]; metrics: Record<string, ProviderSummary> };
   routing?: Record<string, { primary: { provider: string; model: string; pricing: string }; fallbacks: Array<{ provider: string; model: string; pricing: string }>; timeoutMs: number; maxRetries: number; qualityTier: string }>;
   observability?: { summary?: Summary; recent?: Recent[] };
   evals?: { latest?: EvalReport; baseline?: EvalReport; stats?: StatBlock | null; history?: EvalReport[]; regressionAlerts?: string[] };
@@ -114,12 +137,46 @@ export default function AIQualityDashboard() {
           <Card label="Eval status" value={latest ? (latest.summary?.passed ? 'PASS' : 'FAIL') : 'NOT MEASURED'}
             sub={latest ? `Score ${latest.summary?.score ?? '-'}/100 · ${latest.suite}` : 'Run npm run eval'} />
           <Card label="Requests logged" value={summary?.total ?? '-'}
-            sub={data?.zeroCost ? `Free: ${data.zeroCost.freeRequestsLogged} · Paid: ${data.zeroCost.paidRequestsLogged} · Unknown: ${data.zeroCost.unknownCostRequestsLogged}` : undefined} />
+            sub={data?.zeroCost ? `Free: ${data.zeroCost.freeRequestsLogged} · Paid: ${data.zeroCost.paidRequestsLogged} · Blocked paid: ${data.zeroCost.blockedPaidRequestsLogged}` : undefined} />
           <Card label="Success / fallback" value={summary ? `${summary.successRate}% / ${summary.fallbackRate}%` : '-'}
-            sub={summary ? `Avg latency ${summary.avgLatencyMs} ms` : undefined} />
+            sub={summary ? `Avg latency ${summary.avgLatencyMs} ms · 429s: ${data?.zeroCost?.rateLimitErrors ?? 0} · Timeouts: ${data?.zeroCost?.timeoutErrors ?? 0}` : undefined} />
           <Card label="Zero-cost policy" value={data?.zeroCost?.freeOnly ? 'FREE ONLY' : 'UNRESTRICTED'}
-            sub={`Paid models allowed: ${data?.zeroCost?.paidModelsAllowed ? 'yes' : 'no'} · Provider: ${data?.zeroCost?.defaultProvider || '-'}`} />
+            sub={`Paid models allowed: ${data?.zeroCost?.paidModelsAllowed ? 'yes' : 'no'} · Active: ${data?.zeroCost?.activeProvider || '-'}/${data?.zeroCost?.activeModel || '-'}`} />
+          <Card label="Usage / deterministic" value={`${data?.zeroCost?.totalTokens ?? summary?.totalTokens ?? 0} tokens`}
+            sub={`Est. cost: $${data?.zeroCost?.estimatedCostUsd ?? 0} · Deterministic fallback uses: ${data?.zeroCost?.deterministicFallbacks ?? 0}`} />
         </section>
+
+        <Panel title="Provider Availability, Health & Per-Provider Metrics">
+          {!data?.providers?.availability?.length ? <Empty text="No provider policy data." /> : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead><tr className="border-b text-neutral-500"><th className="py-2">Provider</th><th>Key</th><th>Free $0</th><th>Active model</th><th>Reqs</th><th>OK / Fail</th><th>429 / TO</th><th>Fallbacks</th><th>Avg ms</th><th>Tokens</th><th>Est. cost</th><th>Circuit</th></tr></thead>
+                <tbody>
+                  {data.providers.availability.map((p) => {
+                    const m = data.providers?.metrics?.[p.provider];
+                    const h = (data.providers?.health || []).find((x) => x.provider === p.provider);
+                    return (
+                      <tr key={p.provider} className="border-b border-neutral-100">
+                        <td className="py-2 font-medium">{p.label || p.provider}<div className="text-[10px] text-neutral-500">{p.reason || 'Ready'}</div></td>
+                        <td>{p.configured ? 'configured' : 'missing'}</td>
+                        <td>{p.freeVerified ? 'verified' : 'not $0'}</td>
+                        <td>{p.activeModel}</td>
+                        <td>{m?.total ?? 0}</td>
+                        <td>{m?.successes ?? 0} / {m?.failures ?? 0}</td>
+                        <td>{m?.rateLimits ?? 0} / {m?.timeouts ?? 0}</td>
+                        <td>{m?.fallbackTriggers ?? 0}</td>
+                        <td>{m?.avgLatencyMs ?? '-'}</td>
+                        <td>{m?.totalTokens ?? 0}</td>
+                        <td>${m?.totalCostUsd ?? 0}</td>
+                        <td>{h?.circuitOpen ? 'OPEN' : 'closed'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
 
         {alerts.length > 0 && <List title="Regression alerts (vs measured baseline)" items={alerts} tone="red" />}
 

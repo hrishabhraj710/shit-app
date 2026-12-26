@@ -17,6 +17,7 @@
     "eval:adaptive": "npx tsx scripts/run-evals.ts adaptive",
     "eval:regression": "npx tsx scripts/run-evals.ts regression",
     "eval:models": "npx tsx scripts/run-model-benchmark.ts",
+    "eval:providers": "npx tsx scripts/run-provider-benchmark.ts",
     "eval:ci": "npx tsx scripts/run-evals.ts regression",
     "verify:free-models": "npx tsx scripts/verify-free-models.ts",
     "probe:free-models": "npx tsx scripts/probe-free-models.ts"

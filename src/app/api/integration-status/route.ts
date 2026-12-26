@@ -123,6 +123,11 @@ export async function GET() {
           },
           routing: routeConfig,
         },
+        providers: {
+          activeProvider: config.defaultProvider,
+          activeModel: getConfiguredModel(),
+          availability: config.providerAvailability,
+        },
         firebase: {
           configured: firebaseResult.configured,
           connected: firebaseResult.connected,

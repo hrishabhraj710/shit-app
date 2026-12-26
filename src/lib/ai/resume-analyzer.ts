@@ -5,6 +5,7 @@
   ProjectMetadata,
 } from '@/types';
 import { callOpenRouterJson, isAIFeatureAvailable } from './openrouter';
+import { recordDeterministicFallback } from './observability';
 import { resumeAnalysisSchema, type ResumeAnalysisAI } from './schemas';
 import {
   assessClaims,
@@ -663,11 +664,12 @@ export async function analyzeResumeAndProjects(
     try {
       return await analyzeWithLLM(resumeText, projectFiles);
     } catch (err: unknown) {
-      console.warn(
-        '[resume-analyzer] AI analysis failed, using deterministic extraction:',
-        sanitizeErrorMessage(err instanceof Error ? err.message : String(err))
-      );
+      const msg = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+      void recordDeterministicFallback('resume_extraction', `AI analysis failed: ${msg}`);
+      console.warn('[resume-analyzer] AI analysis failed, using deterministic extraction:', msg);
     }
+  } else {
+    void recordDeterministicFallback('resume_extraction', 'No verified free AI provider configured');
   }
   return fallbackGroundedAnalysis(resumeText, projectFiles);
 }

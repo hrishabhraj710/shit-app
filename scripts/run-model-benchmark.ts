@@ -19,7 +19,7 @@ async function main() {
     if (probe.connected) {
       const started = Date.now();
       try {
-        const r = await runLLMTask(prompt, { task: 'generic', model: ref.model, allowFallbacks: false, jsonMode: true, temperature: 0, maxTokens: 50, timeoutMs: 12000, retries: 0 });
+        const r = await runLLMTask(prompt, { task: 'generic', provider: ref.provider, model: ref.model, allowFallbacks: false, jsonMode: true, temperature: 0, maxTokens: 50, timeoutMs: 12000, retries: 0 });
         latencyMs = Date.now() - started;
         quality = /\{\s*"ok"\s*:\s*true/.test(r.text) ? 1 : 0;
         cost = r.estimatedCostUsd ?? null;

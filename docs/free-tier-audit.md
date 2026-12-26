@@ -1,8 +1,22 @@
 # Free-Tier & Zero-Cost Audit
 
-Audit date: 2026-12-24. No credits were purchased and no paid APIs were enabled at any point.
+Audit date: 2026-12-25 (multi-provider extension of the 2026-12-24 audit). No credits were purchased and no paid APIs were enabled at any point.
 
-## OpenRouter (primary AI gateway)
+## Verified $0 providers (default routing order: Gemini → Groq → OpenRouter)
+
+### Google Gemini Developer API — VERIFIED $0 Free tier
+- Official pricing docs: https://ai.google.dev/gemini-api/docs/pricing ("Free of charge" for input and output on listed models).
+- Rate limits (RPM/TPM/RPD per project): https://ai.google.dev/gemini-api/docs/rate-limits
+- Interactions API + structured output: https://ai.google.dev/api/interactions , https://ai.google.dev/gemini-api/docs/structured-output
+- Verified $0 text model IDs in allowlist: `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-4-hydrogen`, `gemini-helium`. `gemini-4-carbon` and `gemini-4-neon` are "Not available" on Free tier and are blocked.
+- Key: `GEMINI_API_KEY` (https://aistudio.google.com/apikey), model: `GEMINI_MODEL`.
+
+### GroqCloud — VERIFIED $0 Free Plan
+- Official Free-plan limits: https://console.groq.com/docs/rate-limits?plan=free ; billing/plans: https://console.groq.com/settings/billing/plans
+- Verified Free Plan models (10 RPM / 100 RPD; 8K TPM / 200K TPD except safeguard 3 RPM / 2K TPM): `qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `openai/gpt-oss-safeguard-20b`.
+- Key: `GROQ_API_KEY` (https://console.groq.com/keys), model: `GROQ_MODEL`. Developer Plan requires a payment method and is not used.
+
+### OpenRouter — VERIFIED $0 `:free` models
 
 - Single gateway: `https://openrouter.ai/api/v1`, single key `OPENROUTER_API_KEY`.
 - Policy enforced in `src/lib/ai/model-config.ts`: `AI_FREE_ONLY=true` (default), `AI_ALLOW_PAID_MODELS=false` (default); only OpenRouter `:free` model IDs whose catalog pricing is `$0` for prompt and completion are allowed. `safePrimary()` blocks paid or unknown-priced env overrides and falls back to verified free defaults.
@@ -14,7 +28,19 @@ Audit date: 2026-12-24. No credits were purchased and no paid APIs were enabled 
 - Task-specific routing with free fallbacks is defined in `src/lib/ai/model-config.ts`; invalid fallback chains and non-OpenRouter providers are rejected in `tests/zero-cost-policy.test.ts`.
 - Live inference quota: `npm run probe:free-models` and `npm run eval:models` on 2026-12-24 returned HTTP `429 Rate limit exceeded: free-models-per-day` for all 8 probed `:free` models. OpenRouter states that adding 10 credits unlocks 1,000 free-model requests/day; **no credits were added**. All 4 configured models are therefore reported as `unavailable` (429) in `src/lib/evals/reports/latest-model-benchmark.json`, with no measured passing model and no LLM-as-judge score.
 - Deterministic fallback is explicit and labeled (`deterministic_fallback`), with transparent notice in responses and admin UI; no silent paid switch exists, and no credit-purchase/billing API call exists in the codebase.
-- Observability (`src/lib/ai/observability.ts`) records cost/tokens/latency/fallback/attempts without PII; estimated cost for `:free` models is `$0`.
+- Observability (`src/lib/ai/observability.ts`) records cost/tokens/latency/fallback/attempts without PII; estimated cost for verified `$0` models is `$0`.
+
+## Adapters present but DISABLED by default (no durable $0 API tier)
+
+- **Cerebras** (`src/lib/ai/providers/cerebras.ts`): official docs https://inference-docs.cerebras.ai/support/rate-limits.md specify only a `$5` Free Trial expiring after 30 days and requiring a verified payment method — not a durable $0 tier. Disabled unless `CEREBRAS_ENABLED=true`, `AI_ALLOW_PAID_MODELS=true`, `AI_FREE_ONLY=false`.
+- **Mistral La Plateforme** (`src/lib/ai/providers/mistral.ts`): official docs https://docs.mistral.ai/admin/billing-usage/usage-limits.md and https://docs.mistral.ai/inference/pricing/ state Free mode has no API access (HTTP 402 code 2314 without billing activation) and generalist models are pay-as-you-go. The "free API tier" at https://docs.mistral.ai/deployment/ai-studio/tier applies to AI Studio deployment, not La Plateforme general API. Disabled unless `MISTRAL_ENABLED=true`, `AI_ALLOW_PAID_MODELS=true`, `AI_FREE_ONLY=false`.
+- Both adapters are mocked in `tests/multi-provider-router.test.ts` for correctness, but are never selected under the default strict $0 policy.
+
+## Router resilience (verified with mocked tests)
+
+- Per-task tier routing (fast/balanced/reasoning), configurable provider order and per-provider model env vars.
+- Automatic cross-provider and cross-model fallback chains; bounded exponential backoff for transient 500/timeout/network/malformed responses; 429 quota exhaustion moves directly to the next candidate without repeated retries.
+- Per-provider/model circuit breaker (`src/lib/ai/health.ts`) + health/usage metrics exposed on `/api/admin/ai-quality`.
 
 ## Firebase (auth / legacy data)
 

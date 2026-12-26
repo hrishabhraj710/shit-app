@@ -10,6 +10,7 @@ import {
 } from '@/types';
 import { getModeConfig, weightedScore } from '@/lib/interview/modes';
 import { callOpenRouterJson, isAIFeatureAvailable } from './openrouter';
+import { recordDeterministicFallback } from './observability';
 import { aiEvaluationSchema } from './schemas';
 import {
   coverageScore,
@@ -433,7 +434,6 @@ Return JSON with keys:
       maxTokens: 1200,
       timeoutMs: 18000,
       retries: 1,
-      model: process.env.OPENROUTER_MODEL_FAST || undefined,
     },
   });
 
@@ -480,6 +480,7 @@ export async function evaluateResponse(params: EvaluateResponseParams): Promise<
   }
 
   if (!isAIFeatureAvailable()) {
+    void recordDeterministicFallback('answer_evaluation', 'AI evaluator not configured');
     return evaluateOpenTextFallback(params, 'AI evaluator not configured');
   }
 
@@ -487,6 +488,8 @@ export async function evaluateResponse(params: EvaluateResponseParams): Promise<
     return await evaluateOpenTextWithAI(params);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'AI error';
-    return evaluateOpenTextFallback(params, `AI evaluator unavailable: ${truncate(msg, 80)}`);
+    const reason = `AI evaluator unavailable: ${truncate(msg, 80)}`;
+    void recordDeterministicFallback('answer_evaluation', reason);
+    return evaluateOpenTextFallback(params, reason);
   }
 }

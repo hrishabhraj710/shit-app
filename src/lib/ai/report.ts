@@ -8,6 +8,7 @@ import {
   Question,
 } from '@/types';
 import { callOpenRouterJson, isAIFeatureAvailable } from './openrouter';
+import { recordDeterministicFallback } from './observability';
 import { mockReportSchema } from './schemas';
 import { wrapUntrustedData, truncate } from './guardrails';
 
@@ -229,7 +230,6 @@ Return JSON only:
         maxTokens: 1200,
         timeoutMs: 16000,
         retries: 0,
-        model: process.env.OPENROUTER_MODEL_FAST || undefined,
       },
     });
 
@@ -242,7 +242,9 @@ Return JSON only:
       generated_by: 'ai',
       generated_at: new Date().toISOString(),
     };
-  } catch {
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'AI report generation failed';
+    void recordDeterministicFallback('mock_interview_evaluation', `AI report failed: ${msg.slice(0, 120)}`);
     return base;
   }
 }

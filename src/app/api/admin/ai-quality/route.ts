@@ -3,6 +3,7 @@ import { getAuthUser } from '@/lib/auth';
 import { hasAdminToken, isAdminUser } from '@/lib/admin';
 import { listAIRequestLogs, summarizeAIRequestLogs } from '@/lib/ai/observability';
 import { getRouterConfig, isModelAllowed } from '@/lib/ai/model-config';
+import { listProviderHealth } from '@/lib/ai/health';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -106,9 +107,23 @@ export async function GET(req: NextRequest) {
       freeOnly: config.freeOnly,
       paidModelsAllowed: config.allowPaidModels,
       defaultProvider: config.defaultProvider,
+      activeProvider: config.defaultProvider,
+      activeModel: config.routes.generic.primary.model,
       paidRequestsLogged: summary?.paidRequests ?? 0,
+      blockedPaidRequestsLogged: summary?.blockedPaidRequests ?? 0,
       freeRequestsLogged: summary?.freeRequests ?? 0,
       unknownCostRequestsLogged: summary?.unknownCostRequests ?? 0,
+      deterministicFallbacks: summary?.deterministicFallbacks ?? 0,
+      rateLimitErrors: summary?.rateLimitErrors ?? 0,
+      timeoutErrors: summary?.timeoutErrors ?? 0,
+      fallbackRate: summary?.fallbackRate ?? 0,
+      totalTokens: summary?.totalTokens ?? 0,
+      estimatedCostUsd: summary?.totalCostUsd ?? 0,
+    },
+    providers: {
+      availability: config.providerAvailability,
+      health: listProviderHealth(),
+      metrics: summary?.byProvider ?? {},
     },
     routing: routeConfig,
     observability: { summary, recent: logs },
@@ -124,7 +139,8 @@ export async function GET(req: NextRequest) {
     notes: [
       'Dashboard shows only measured/local records. Missing values mean not measured, never assumed passing.',
       'Cost is estimated only when AI_COST_INPUT_PER_1K_USD / AI_COST_OUTPUT_PER_1K_USD are configured; OpenRouter :free is $0.',
-      'Live free-model benchmarks depend on OpenRouter free quota; 429/rate-limited models are reported as unavailable.',
+      'Live free-model benchmarks depend on provider free-tier quota; 429/rate-limited models are reported as unavailable, never as benchmarked.',
+      'Deterministic fallback usage is tracked separately from live LLM inference.',
     ],
   });
 }

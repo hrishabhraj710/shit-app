@@ -5,7 +5,7 @@
  */
 import type { ZodType } from 'zod';
 import { cleanJsonOutput as cleanJsonOutputInner, probeModel, runLLMTask, runLLMTaskJson } from './router';
-import { getRouteForTask, type LLMTask } from './model-config';
+import { getRouteForTask, hasValidApiKey, isModelAllowed, type LLMTask } from './model-config';
 
 export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant';
@@ -38,12 +38,12 @@ export function externalAICallsDisabled(): boolean {
 }
 
 export function isAIFeatureAvailable(): boolean {
-  // Zero-cost default: external AI is optional and only used when explicitly configured with free models.
+  // Zero-cost default: external AI is optional and only used when at least one
+  // verified free provider is configured and allowed by policy.
   if (externalAICallsDisabled()) return false;
-  if (!isOpenRouterConfigured()) return false;
   const route = getRouteForTask('generic');
   const candidates = [route.primary, ...route.fallbacks];
-  return candidates.some((m) => m.provider === 'openrouter' && m.model.endsWith(':free'));
+  return candidates.some((m) => isModelAllowed(m).allowed && isModelAllowed(m).pricing === 'free' && hasValidApiKey(m.provider));
 }
 
 export function getConfiguredModel(): string {
