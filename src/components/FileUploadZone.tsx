@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import GitHubProjectIngest from '@/components/GitHubProjectIngest';
 import {
   UploadCloud,
   FileText,
@@ -297,6 +298,8 @@ export default function FileUploadZone() {
             {jobStage && <p className="mt-1.5 text-[11px] text-neutral-500">Server status: {jobStage.status}</p>}
           </div>
         )}
+
+        <GitHubProjectIngest />
 
         {/* SUBMIT BUTTON */}
         <div className="pt-2">

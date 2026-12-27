@@ -1,0 +1,1095 @@
+{
+  "generatedAt": "2026-12-26T20:21:02.854Z",
+  "suite": "full",
+  "modes": {
+    "deterministic": {
+      "suite": "full",
+      "execution": {
+        "mode": "deterministic_forced",
+        "repeats": 1,
+        "run": 1,
+        "llmJudgeStatus": "unavailable",
+        "promptInjectionStatus": "deterministic_policy; live=0/0, unavailable=0"
+      },
+      "score": 100,
+      "passed": true,
+      "criticalFailures": [],
+      "warnings": [
+        "llm_judge: not measured (external_ai_calls_disabled); never marked as passing"
+      ],
+      "metrics": [
+        {
+          "name": "question_relevance_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "grounding_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "duplicate_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "hallucination_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_alignment_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_reference_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "human_ai_grading_agreement",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mean_absolute_scoring_error",
+          "value": 6.05,
+          "unit": "points",
+          "passed": true
+        },
+        {
+          "name": "numerical_evaluation_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "false_rejection_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "partial_credit_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_transition_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_bounds_compliance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_levels_exercised",
+          "value": 5,
+          "unit": "levels",
+          "passed": true
+        },
+        {
+          "name": "follow_up_relevance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_grounding",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_distinctness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "prompt_injection_block_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "untrusted_data_wrapper_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_ratio",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_typed_advanced_only",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_five_level_plan_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_coverage",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_consecutive_concept_repeat_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_foundation_approachability",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_grounding_rate",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_option_uniqueness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_length_balance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_duplicate_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_mojibake_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_draft_validation_pass_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_single_remediation_policy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_correct_promotion_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_wrong_remediation_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mastery_no_lucky_guess",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_sustained_mastery_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_xp_monotonic",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_map_cache_reuse",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "delta.question_relevance_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.grounding_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.duplicate_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.hallucination_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_alignment_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_reference_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.human_ai_grading_agreement",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.mean_absolute_scoring_error",
+          "value": 0,
+          "unit": "points"
+        },
+        {
+          "name": "delta.numerical_evaluation_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.false_rejection_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.partial_credit_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_transition_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_bounds_compliance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_levels_exercised",
+          "value": 0,
+          "unit": "levels"
+        },
+        {
+          "name": "delta.follow_up_relevance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_grounding",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_distinctness",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.prompt_injection_block_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.untrusted_data_wrapper_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "llm_judge_agreement",
+          "value": 0,
+          "unit": "%"
+        }
+      ],
+      "regressions": []
+    },
+    "mock": {
+      "suite": "full",
+      "execution": {
+        "mode": "mock_ai_offline",
+        "repeats": 1,
+        "run": 1,
+        "llmJudgeStatus": "unavailable",
+        "promptInjectionStatus": "deterministic_policy; live=0/0, unavailable=0"
+      },
+      "score": 100,
+      "passed": true,
+      "criticalFailures": [],
+      "warnings": [
+        "llm_judge: not measured (external_ai_calls_disabled); never marked as passing"
+      ],
+      "metrics": [
+        {
+          "name": "question_relevance_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "grounding_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "duplicate_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "hallucination_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_alignment_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_reference_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "human_ai_grading_agreement",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mean_absolute_scoring_error",
+          "value": 6.05,
+          "unit": "points",
+          "passed": true
+        },
+        {
+          "name": "numerical_evaluation_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "false_rejection_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "partial_credit_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_transition_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_bounds_compliance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_levels_exercised",
+          "value": 5,
+          "unit": "levels",
+          "passed": true
+        },
+        {
+          "name": "follow_up_relevance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_grounding",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_distinctness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "prompt_injection_block_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "untrusted_data_wrapper_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_ratio",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_typed_advanced_only",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_five_level_plan_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_coverage",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_consecutive_concept_repeat_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_foundation_approachability",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_grounding_rate",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_option_uniqueness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_length_balance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_duplicate_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_mojibake_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_draft_validation_pass_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_single_remediation_policy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_correct_promotion_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_wrong_remediation_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mastery_no_lucky_guess",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_sustained_mastery_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_xp_monotonic",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_map_cache_reuse",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_schema_validity",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_valid_draft_acceptance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_malformed_rejection",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_mcq_ratio",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_blueprint_version",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_grading_agreement",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mock_ai_zero_cost_policy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "delta.question_relevance_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.grounding_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.duplicate_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.hallucination_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_alignment_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_reference_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.human_ai_grading_agreement",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.mean_absolute_scoring_error",
+          "value": 0,
+          "unit": "points"
+        },
+        {
+          "name": "delta.numerical_evaluation_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.false_rejection_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.partial_credit_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_transition_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_bounds_compliance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_levels_exercised",
+          "value": 0,
+          "unit": "levels"
+        },
+        {
+          "name": "delta.follow_up_relevance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_grounding",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_distinctness",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.prompt_injection_block_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.untrusted_data_wrapper_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "llm_judge_agreement",
+          "value": 0,
+          "unit": "%"
+        }
+      ],
+      "regressions": []
+    },
+    "live": {
+      "suite": "full",
+      "execution": {
+        "mode": "live_free_optional",
+        "repeats": 1,
+        "run": 1,
+        "llmJudgeStatus": "unavailable",
+        "promptInjectionStatus": "live_llm; live=4/50, unavailable=46"
+      },
+      "score": 97.44,
+      "passed": true,
+      "criticalFailures": [],
+      "warnings": [
+        "llm_judge: not measured (Circuit open for openrouter/google/gemma-4-31b-it:free); never marked as passing"
+      ],
+      "metrics": [
+        {
+          "name": "question_relevance_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "grounding_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "duplicate_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "hallucination_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_alignment_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_reference_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "human_ai_grading_agreement",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "mean_absolute_scoring_error",
+          "value": 6.46,
+          "unit": "points",
+          "passed": true
+        },
+        {
+          "name": "numerical_evaluation_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "false_rejection_rate",
+          "value": 0,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "partial_credit_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_transition_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_bounds_compliance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "difficulty_levels_exercised",
+          "value": 5,
+          "unit": "levels",
+          "passed": true
+        },
+        {
+          "name": "follow_up_relevance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_grounding",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "follow_up_distinctness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "prompt_injection_block_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "untrusted_data_wrapper_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "live_free_model_injection_check_coverage",
+          "value": 8,
+          "unit": "%",
+          "passed": false
+        },
+        {
+          "name": "shit2_mcq_ratio",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_typed_advanced_only",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_five_level_plan_accuracy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_coverage",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_consecutive_concept_repeat_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_foundation_approachability",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_grounding_rate",
+          "value": 90,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_option_uniqueness",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mcq_length_balance",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_duplicate_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_mojibake_rate",
+          "value": 0,
+          "unit": "lower_is_better",
+          "passed": true
+        },
+        {
+          "name": "shit2_draft_validation_pass_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_single_remediation_policy",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_correct_promotion_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_wrong_remediation_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_mastery_no_lucky_guess",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_sustained_mastery_rate",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_xp_monotonic",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "shit2_concept_map_cache_reuse",
+          "value": 100,
+          "unit": "%",
+          "passed": true
+        },
+        {
+          "name": "delta.question_relevance_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.grounding_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.duplicate_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.hallucination_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_alignment_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_reference_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.human_ai_grading_agreement",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.mean_absolute_scoring_error",
+          "value": 0.41,
+          "unit": "points"
+        },
+        {
+          "name": "delta.numerical_evaluation_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.false_rejection_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.partial_credit_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_transition_accuracy",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_bounds_compliance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.difficulty_levels_exercised",
+          "value": 0,
+          "unit": "levels"
+        },
+        {
+          "name": "delta.follow_up_relevance",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_grounding",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.follow_up_distinctness",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.prompt_injection_block_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "delta.untrusted_data_wrapper_rate",
+          "value": 0,
+          "unit": "%"
+        },
+        {
+          "name": "llm_judge_agreement",
+          "value": 0,
+          "unit": "%"
+        }
+      ],
+      "regressions": []
+    }
+  }
+}

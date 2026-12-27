@@ -10,6 +10,13 @@ import type { MasteryProfile } from '@/types';
 const LEVEL_NAMES: Record<number, string> = {
   1: 'Foundation', 2: 'Application', 3: 'Analytical', 4: 'Challenger', 5: 'Expert',
 };
+const STATE_STYLES: Record<string, string> = {
+  unseen: 'bg-neutral-100 text-neutral-600',
+  learning: 'bg-amber-100 text-amber-800',
+  developing: 'bg-sky-100 text-sky-800',
+  proficient: 'bg-emerald-100 text-emerald-800',
+  mastered: 'bg-violet-100 text-violet-800',
+};
 
 export default function MasteryPage() {
   const [profile, setProfile] = useState<MasteryProfile | null>(null);
@@ -51,6 +58,29 @@ export default function MasteryPage() {
               <Card title="Average confidence" value={profile.confidence.average_confidence === null ? '-' : `${profile.confidence.average_confidence}/3`} sub={`Calibration gap ${profile.confidence.calibration_gap === null ? '-' : `${profile.confidence.calibration_gap > 0 ? '+' : ''}${profile.confidence.calibration_gap}`}`} icon={Target} />
               <Card title="Median response time" value={`${Math.round(profile.time_stats.median_time_ms / 1000)}s`} sub={`${profile.time_stats.average_time_ms ? Math.round(profile.time_stats.average_time_ms / 1000) : 0}s average across timed attempts`} icon={Clock} />
             </section>
+
+            {/* SH!T 2.0: concept-specific mastery states */}
+            {profile.gameplay && Object.keys(profile.gameplay.concepts || {}).length > 0 && (
+              <Panel title="Concept-specific mastery">
+                <p className="mb-4 text-xs text-neutral-600">
+                  States advance with repeated evidence: <b>unseen</b> (&lt;2 attempts) → <b>learning</b> → <b>developing</b> (≥55% confidence, ≥50% accuracy) → <b>proficient</b> (≥3 attempts, 72% confidence, 70% accuracy, 2-streak) → <b>mastered</b> (≥4 attempts, 82% confidence, 80% accuracy, 3-streak, level ≥3).
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {Object.entries(profile.gameplay.concepts)
+                    .sort((a, b) => a[1].confidence - b[1].confidence)
+                    .map(([id, c]) => (
+                      <div key={id} className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-semibold truncate" title={id}>{id.replace(/^topic:/, '')}</p>
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${STATE_STYLES[c.state] || STATE_STYLES.unseen}`}>{c.state}</span>
+                        </div>
+                        <div className="mt-2 h-1.5 rounded-full bg-neutral-200 overflow-hidden"><div className="h-full rounded-full bg-violet-500" style={{ width: `${Math.max(0, Math.min(100, c.confidence))}%` }} /></div>
+                        <p className="mt-1.5 text-[11px] text-neutral-600">{c.confidence}% confidence · Level {c.difficulty} · {c.correct}/{c.attempts} correct · streak {c.streak}</p>
+                      </div>
+                    ))}
+                </div>
+              </Panel>
+            )}
 
             {/* Difficulty performance */}
             <Panel title="Performance by difficulty level">

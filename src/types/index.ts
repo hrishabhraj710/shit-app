@@ -13,6 +13,19 @@ export type InterviewMode =
 
 export type QuestionResponseFormat = 'multiple_choice' | 'open_text' | 'numerical';
 
+/** SH!T 2.0: transparent, evidence-based concept mastery states. */
+export type MasteryState = 'unseen' | 'learning' | 'developing' | 'proficient' | 'mastered';
+
+export type ConceptRole =
+  | 'fundamental'
+  | 'supporting'
+  | 'implementation'
+  | 'dependency'
+  | 'quantitative'
+  | 'failure_point'
+  | 'optimization'
+  | 'advanced';
+
 export type QuestionType =
   | 'multiple_choice'
   | 'open_ended'
@@ -98,6 +111,10 @@ export interface ProjectMetadata {
   is_sample?: boolean;
   analysis_source?: 'ai' | 'deterministic_fallback';
   latest_evaluation_concepts?: string[];
+  /** Additive GitHub evidence traceability (read-only). */
+  github_repo?: { full_name: string; branch: string; commit_sha: string; analyzed_at?: string; html_url?: string; private?: boolean };
+  github_evidence?: Array<{ id?: string; path: string; start_line?: number; end_line?: number; excerpt: string; kind: string; commit_sha?: string; branch?: string }>;
+  github_snapshot_id?: string;
 }
 
 export interface Project {
@@ -171,6 +188,11 @@ export interface Question {
   source_type?: SourceType;
   evidence_status?: EvidenceStatus;
   evidence_excerpt?: string;
+  /** Additive traceability for repo-grounded questions. */
+  evidence_ids?: string[];
+  repo_full_name?: string;
+  repo_branch?: string;
+  repo_commit_sha?: string;
   learning_objective?: string;
   rubric?: QuestionRubric;
   generation_source?: 'ai' | 'deterministic_fallback';
@@ -179,7 +201,93 @@ export interface Question {
   order_index: number;
   parent_question_id?: string | null;
   follow_up_depth?: number;
+  /** SH!T 2.0: single targeted remediation question generated after a gap. */
+  is_remediation?: boolean;
+  concept_id?: string;
+  blueprint_objective?: string;
   created_at: string;
+}
+
+export interface ConceptNode {
+  id: string;
+  concept: string;
+  topic: string;
+  role: ConceptRole;
+  parent_id: string | null;
+  related_ids: string[];
+  prerequisite_ids: string[];
+  difficulty: number;
+  learning_objective: string;
+  source: SourceType;
+  source_excerpt?: string;
+  mastery_state: MasteryState;
+}
+
+export interface ConceptMap {
+  version: 1;
+  project_id: string;
+  fingerprint: string;
+  generated_at: string;
+  concepts: ConceptNode[];
+}
+
+export interface QuestionBlueprintItem {
+  order_index: number;
+  concept_id: string;
+  topic: string;
+  difficulty: number;
+  response_format: QuestionResponseFormat;
+  question_type: QuestionType;
+  learning_objective: string;
+  remediation_for?: string | null;
+}
+
+export interface QuestionBlueprint {
+  version: 1;
+  project_id: string;
+  session_id: string;
+  objective: string;
+  mcq_ratio_target: number;
+  items: QuestionBlueprintItem[];
+  created_at: string;
+}
+
+export interface ConceptProgress {
+  confidence: number;
+  state: MasteryState;
+  difficulty: number;
+  streak: number;
+  attempts: number;
+  correct: number;
+  score_sum: number;
+  last_at: string;
+}
+
+export interface GameplayState {
+  xp_total: number;
+  xp_by_project: Record<string, number>;
+  correct_answer_streak: number;
+  best_correct_answer_streak: number;
+  level: number;
+  achievements: string[];
+  concepts: Record<string, ConceptProgress>;
+  updated_at: string;
+}
+
+export interface GameplayAward {
+  xp_gained: number;
+  xp_total: number;
+  level: number;
+  correct_answer_streak: number;
+  best_correct_answer_streak: number;
+  mastery_state: MasteryState;
+  concept_confidence: number;
+  concept_difficulty: number;
+  achievements_unlocked: string[];
+  misconception: string;
+  remediation_needed: boolean;
+  direction: 'promote' | 'maintain' | 'remediate' | 'recover';
+  reason: string;
 }
 
 export type DimensionScores = {
@@ -309,6 +417,8 @@ export interface DashboardMetrics {
   weakest_topics: { topic: string; accuracy: number; level: number }[];
   sessions_completed?: number;
   mock_interviews_completed?: number;
+  /** SH!T 2.0 gameplay summary (additive). */
+  gameplay?: GameplayState | null;
 }
 
 export interface RevisionItem {
@@ -385,6 +495,9 @@ export interface MasteryProfile {
     by_level: Array<{ confidence: ConfidenceLevel; attempts: number; average_score: number }>;
   };
   revision_plan: RevisionItem[];
+  /** SH!T 2.0 additive concept mastery & gameplay state. */
+  gameplay?: GameplayState | null;
+  concept_maps?: Record<string, ConceptMap>;
 }
 
 export interface ClaimAssessmentResult {
@@ -477,6 +590,13 @@ export interface PracticeSession {
   manual_level?: number | null;
   selected_topic?: string | null;
   follow_up_depth?: number;
+  /** SH!T 2.0: max one automatic follow-up per original question. */
+  follow_up_parent_ids?: string[];
+  blueprint?: QuestionBlueprint | null;
+  xp_earned?: number;
+  concepts_improved?: string[];
+  concepts_mastered?: string[];
+  recommended_next_challenge?: string | null;
   covered_claims?: string[];
   report?: MockInterviewReport | null;
 }
@@ -523,6 +643,11 @@ export interface SubmitAnswerResponse {
   next_question?: Question | null;
   follow_up?: Question | null;
   report?: MockInterviewReport | null;
+  /** SH!T 2.0 gameplay feedback (additive; legacy clients ignore these fields). */
+  gameplay?: GameplayAward | null;
+  concepts_improved?: string[];
+  concepts_mastered?: string[];
+  recommended_next_challenge?: string | null;
 }
 
 export interface GenerateBatchPayload {
@@ -539,6 +664,104 @@ export interface ResetProjectPayload {
   reset_type: 'difficulty_only' | 'full_practice';
 }
 
+export type GitHubRepoVisibility = 'public' | 'private' | 'unknown';
+
+export interface GitHubConnection {
+  provider: 'github';
+  connected: boolean;
+  username?: string;
+  avatar_url?: string;
+  scopes?: string[];
+  /** Encrypted access token (AES-GCM). Never expose to clients. */
+  token_ciphertext?: string;
+  token_iv?: string;
+  token_tag?: string;
+  token_expires_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface GitHubRepoRef {
+  id: number;
+  owner: string;
+  name: string;
+  full_name: string;
+  private: boolean;
+  default_branch?: string;
+  html_url?: string;
+  description?: string | null;
+  updated_at?: string | null;
+  pushed_at?: string | null;
+}
+
+export interface GitHubEvidence {
+  id: string;
+  repo_full_name: string;
+  branch: string;
+  commit_sha: string;
+  path: string;
+  start_line?: number;
+  end_line?: number;
+  excerpt: string;
+  kind: 'readme' | 'dependency' | 'config' | 'source' | 'test' | 'doc' | 'api' | 'ci' | 'other';
+  captured_at: string;
+}
+
+export interface GitHubInferredConcept {
+  id: string;
+  concept: string;
+  role: ConceptRole;
+  confidence: 'verified' | 'inferred' | 'unverified';
+  evidence_ids: string[];
+  why: string;
+}
+
+export interface GitHubRepoSnapshot {
+  id: string;
+  user_id: string;
+  repo: GitHubRepoRef;
+  branch: string;
+  commit_sha: string;
+  analyzed_at: string;
+  scanner_version: string;
+  file_count_scanned: number;
+  files_skipped: number;
+  evidence: GitHubEvidence[];
+  concepts: GitHubInferredConcept[];
+  summary: {
+    languages: string[];
+    frameworks: string[];
+    dependencies: string[];
+    scripts: string[];
+    architecture_signals: string[];
+    api_signals: string[];
+    data_signals: string[];
+    auth_signals: string[];
+    testing_signals: string[];
+    infra_signals: string[];
+    risky_claim_signals: string[];
+    readme_summary?: string;
+  };
+}
+
+export interface GitHubIngestionJob {
+  id: string;
+  user_id: string;
+  repo_full_name: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
+  stage: string;
+  progress: number;
+  error?: string | null;
+  cancel_requested?: boolean;
+  snapshot_id?: string;
+  created_at: string;
+  updated_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
 export interface UploadJob {
   id: string;
   user_id: string;
@@ -551,6 +774,9 @@ export interface UploadJob {
   resume_id?: string;
   project_ids?: string[];
   candidate_name?: string;
+  /** Optional additive source. */
+  source?: 'resume' | 'github' | 'combined';
+  github_snapshot_id?: string;
   created_at: string;
   updated_at: string;
 }
@@ -568,6 +794,13 @@ export interface WorkspaceState {
   streaks: UserStreak;
   uploadJobs: UploadJob[];
   daily_stats: Record<string, { attempts: number; score_sum: number; correct: number }>;
+  /** SH!T 2.0 optional intelligence caches; safe defaults for legacy workspaces. */
+  conceptMaps?: Record<string, ConceptMap>;
+  gameplay?: GameplayState;
+  /** Additive GitHub integration (read-only). */
+  githubConnection?: GitHubConnection | null;
+  githubSnapshots?: Record<string, GitHubRepoSnapshot>;
+  githubJobs?: GitHubIngestionJob[];
   created_at: string;
   updated_at: string;
 }

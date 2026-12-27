@@ -1,11 +1,11 @@
 ﻿import { getAdminFirestore } from '@/lib/firebase/server';
-import { get, head, put } from '@vercel/blob';
+import { get, put } from '@vercel/blob';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   AnswerAttempt,
-  AnswerEvaluation,
+  ConceptMap,
   DashboardMetrics,
   InterviewMode,
   MasteryProfile,
@@ -14,8 +14,8 @@ import {
   PracticeSession,
   Profile,
   Project,
-  ProjectFile,
   Question,
+  QuestionBlueprintItem,
   Resume,
   SubmitAnswerPayload,
   SubmitAnswerResponse,
@@ -26,20 +26,30 @@ import {
   HistoryPage,
   SessionSummary,
   AIResumeAnalysisResult,
-  CorrectOption,
+  GitHubConnection,
+  GitHubRepoSnapshot,
+  GitHubIngestionJob,
 } from '@/types';
-import { evaluateTopicPerformance, calculateStreakUpdate, applyManualDifficulty } from '@/lib/adaptive-engine/rules';
+import { evaluateTopicPerformance, calculateStreakUpdate } from '@/lib/adaptive-engine/rules';
 import { buildMasteryProfile, pickWeakTopics, summarizeSessions } from '@/lib/adaptive-engine/mastery';
+import {
+  applyGameplayAnswer,
+  emptyGameplay,
+  normalizeGameplay,
+  recommendNextChallenge,
+} from '@/lib/adaptive-engine/gameplay';
+import { getOrBuildConceptMap } from '@/lib/ai/resume-intelligence';
+import { buildQuestionBlueprint, buildRemediationBlueprintItem } from '@/lib/ai/question-blueprint';
 import {
   buildFallbackQuestion,
   draftToQuestion,
+  generateQuestionBatch,
   getProjectTopics,
   resolvePhase,
-  generateQuestion,
 } from '@/lib/ai/question-generator';
 import { evaluateResponse } from '@/lib/ai/evaluator';
-import { buildDeterministicReport, generateMockInterviewReport } from '@/lib/ai/report';
-import { getModeConfig, type InterviewModeConfig } from '@/lib/interview/modes';
+import { generateMockInterviewReport } from '@/lib/ai/report';
+import { getModeConfig } from '@/lib/interview/modes';
 import { toExtractedContent, type GroundedProjectDraft } from '@/lib/ai/resume-analyzer';
 
 const WORKSPACE_VERSION = 2 as const;
@@ -156,6 +166,8 @@ function normalizeWorkspace(raw: WorkspaceState | null | undefined, userId: stri
     streaks: raw.streaks ? { ...base.streaks, ...raw.streaks, user_id: userId } : base.streaks,
     uploadJobs: Array.isArray(raw.uploadJobs) ? raw.uploadJobs : [],
     daily_stats: raw.daily_stats && typeof raw.daily_stats === 'object' ? raw.daily_stats : {},
+    conceptMaps: raw.conceptMaps && typeof raw.conceptMaps === 'object' ? raw.conceptMaps : {},
+    gameplay: normalizeGameplay(raw.gameplay),
     created_at: raw.created_at || base.created_at,
     updated_at: raw.updated_at || base.updated_at,
   };
@@ -403,49 +415,6 @@ function findUnansweredQuestions(state: WorkspaceState, sessionId: string): Ques
   return getSessionQuestions(state, sessionId).filter((q) => !answered.has(q.id));
 }
 
-function chooseTargetTopic(
-  project: Project,
-  masteries: TopicMastery[],
-  mode: InterviewMode,
-  selectedTopic?: string | null
-): string {
-  const topics = getProjectTopics(project);
-  if (selectedTopic && topics.some((t) => t.toLowerCase() === selectedTopic.toLowerCase())) {
-    return topics.find((t) => t.toLowerCase() === selectedTopic.toLowerCase()) || selectedTopic;
-  }
-  if (mode === 'weakness_hunter') {
-    return pickWeakTopics(masteries, project, 6)[0] || topics[0] || project.title;
-  }
-  if (masteries.length > 0) {
-    const byTopic = [...masteries]
-      .filter((m) => m.project_id === project.id)
-      .sort((a, b) => {
-        const aPri = (a.remediation?.active ? -50 : 0) + a.mastery_score;
-        const bPri = (b.remediation?.active ? -50 : 0) + b.mastery_score;
-        return aPri - bPri;
-      });
-    if (byTopic[0]) return byTopic[0].topic;
-  }
-  return topics[0] || `${project.title} Architecture`;
-}
-
-function pickDifficultyForTopic(
-  state: WorkspaceState,
-  project: Project,
-  topic: string,
-  mode: InterviewMode,
-  config: InterviewModeConfig,
-  manualLevel?: number | null
-): number {
-  if (typeof manualLevel === 'number' && Number.isFinite(manualLevel)) {
-    return Math.max(1, Math.min(5, Math.round(manualLevel)));
-  }
-  const existing = state.topicMasteries.find((m) => m.project_id === project.id && m.topic.toLowerCase() === topic.toLowerCase());
-  if (existing) return Math.max(1, Math.min(5, existing.current_difficulty || 1));
-  if (config.starts_at_level === 'analytical') return Math.max(3, Math.min(5, project.current_difficulty || 3));
-  return Math.max(1, Math.min(5, project.current_difficulty || 1));
-}
-
 function buildFallbackForTopic(params: {
   state: WorkspaceState;
   project: Project;
@@ -455,6 +424,9 @@ function buildFallbackForTopic(params: {
   orderIndex: number;
   phase: MockPhase | null;
   previousAttempt?: { question: Question; attempt: AnswerAttempt } | null;
+  blueprint?: QuestionBlueprintItem | null;
+  conceptMap?: ConceptMap | null;
+  followUpDepth?: number;
 }): Question {
   const { state, project, session, topic, difficulty, orderIndex, phase, previousAttempt } = params;
   const history = Object.values(state.questions)
@@ -502,9 +474,11 @@ function buildFallbackForTopic(params: {
     history,
     recentAttempts,
     coveredClaims: session.covered_claims || [],
-    followUpDepth: session.follow_up_depth || 0,
+    followUpDepth: params.followUpDepth ?? (session.follow_up_depth || 0),
     parentQuestionId: previousAttempt?.question.id || null,
-    seed: `${session.id}:${orderIndex}:${topic}:${difficulty}`,
+    blueprint: params.blueprint || null,
+    conceptMap: params.conceptMap || null,
+    seed: `${session.id}:${orderIndex}:${topic}:${difficulty}:${params.blueprint?.remediation_for || 'plan'}`,
   });
   return draftToQuestion(draft, {
     id: id('q'),
@@ -709,27 +683,30 @@ export class DataRepository {
       });
     }
 
-    // 2) Build question plans.
+    // 2) Stage A/B/C: reuse cached resume intelligence and build a structured question blueprint.
     const questionLimit = Math.max(5, Math.min(15, options.questionLimit || config.question_count));
     const manualLevel = typeof options.manualLevel === 'number' ? Math.max(1, Math.min(5, Math.round(options.manualLevel))) : null;
     const masteries = state.topicMasteries.filter((m) => m.user_id === userId && m.project_id === projectId);
-    const plans: Array<{ topic: string; difficulty: number; phase: MockPhase | null; orderIndex: number }> = [];
-    const usedTopics: string[] = [];
-    for (let i = 0; i < questionLimit; i++) {
-      const topic = chooseTargetTopic(project, masteries, requestedMode, i === 0 ? options.topic || null : null);
-      let chosenTopic = topic;
-      if (usedTopics.filter((t) => t === topic).length >= 2) {
-        const alternatives = getProjectTopics(project).filter((t) => !usedTopics.includes(t));
-        chosenTopic = alternatives[0] || topic;
-      }
-      usedTopics.push(chosenTopic);
-      const difficulty = pickDifficultyForTopic(state, project, chosenTopic, requestedMode, config, manualLevel);
-      const phase = resolvePhase(requestedMode, i, questionLimit);
-      plans.push({ topic: chosenTopic, difficulty, phase, orderIndex: i + 1 });
-    }
-
-    // 3) Generate questions (async, outside lock). Use deterministic fallback per-question on failure.
     const sessionId = id('sess');
+    const { map: conceptMap, reused: reusedConceptMap } = getOrBuildConceptMap({
+      cached: state.conceptMaps?.[projectId],
+      project,
+      masteries,
+      gameplay: state.gameplay,
+    });
+    const blueprint = buildQuestionBlueprint({
+      project_id: projectId,
+      session_id: sessionId,
+      map: conceptMap,
+      masteries,
+      gameplay: state.gameplay,
+      questionLimit,
+      mode: requestedMode,
+      manualLevel,
+      selectedTopic: options.topic,
+    });
+
+    // 3) Stage D/E: bounded-parallel generation with deterministic validation & fallback.
     const session: PracticeSession = {
       id: sessionId,
       user_id: userId,
@@ -749,46 +726,41 @@ export class DataRepository {
       manual_level: manualLevel,
       selected_topic: options.topic || null,
       follow_up_depth: 0,
+      follow_up_parent_ids: [],
+      blueprint,
+      xp_earned: 0,
+      concepts_improved: [],
+      concepts_mastered: [],
+      recommended_next_challenge: null,
       covered_claims: [],
       report: null,
     };
 
     const history = Object.values(state.questions).filter((q) => q.project_id === projectId).map((q) => q.question_text);
     const recentAttempts = state.attempts.filter((a) => a.project_id === projectId).slice(-8);
-    const questions: Question[] = [];
-    for (const plan of plans) {
-      try {
-        const draft = await generateQuestion({
-          project,
-          mode: requestedMode,
-          questionIndex: plan.orderIndex - 1,
-          totalQuestions: questionLimit,
-          targetTopic: plan.topic,
-          targetDifficulty: plan.difficulty,
-          phase: plan.phase,
-          history: [...history, ...questions.map((q) => q.question_text)],
-          recentAttempts,
-          seed: `${sessionId}:${plan.orderIndex}:${plan.topic}`,
-        });
-        questions.push(draftToQuestion(draft, {
-          id: id('q'),
-          userId,
-          projectId,
-          sessionId,
-          orderIndex: plan.orderIndex,
-        }));
-      } catch {
-        questions.push(buildFallbackForTopic({
-          state,
-          project,
-          session,
-          topic: plan.topic,
-          difficulty: plan.difficulty,
-          orderIndex: plan.orderIndex,
-          phase: plan.phase,
-        }));
-      }
-    }
+    const contexts = blueprint.items.map((item, i) => ({
+      project,
+      mode: requestedMode,
+      questionIndex: i,
+      totalQuestions: questionLimit,
+      targetTopic: item.topic,
+      targetDifficulty: item.difficulty,
+      phase: resolvePhase(requestedMode, i, questionLimit),
+      blueprint: item,
+      conceptMap,
+      history,
+      recentAttempts,
+      seed: `${sessionId}:${item.order_index}:${item.concept_id || item.topic}`,
+      cacheKey: reusedConceptMap ? `q:${conceptMap.fingerprint}:${item.difficulty}:${item.response_format}:${item.concept_id}` : undefined,
+    }));
+    const drafts = await generateQuestionBatch(contexts, { concurrency: 3 });
+    const questions: Question[] = drafts.map((draft, i) => draftToQuestion(draft, {
+      id: id('q'),
+      userId,
+      projectId,
+      sessionId,
+      orderIndex: i + 1,
+    }));
 
     session.current_question_id = questions[0]?.id || null;
 
@@ -799,6 +771,7 @@ export class DataRepository {
         liveProject.updated_at = nowIso();
         if (manualLevel) liveProject.current_difficulty = Math.max(liveProject.current_difficulty || 1, manualLevel);
       }
+      s.conceptMaps = { ...(s.conceptMaps || {}), [projectId]: conceptMap };
       s.sessions.unshift(session);
       s.sessions = capArray(s.sessions, 120);
       for (const q of questions) s.questions[q.id] = q;
@@ -812,11 +785,12 @@ static async submitAnswer(
     payload: SubmitAnswerPayload,
     hooks?: { onEvaluating?: () => void; onPersisting?: () => void }
   ): Promise<SubmitAnswerResponse> {
-    const project = await this.getProjectById(userId, payload.project_id);
+    // Single workspace read before async evaluation (removes duplicate full-document load).
+    const preState = await loadWorkspace(userId);
+    const project = preState.projects.find((p) => p.id === payload.project_id && p.user_id === userId);
     if (!project) throw new Error('Project not found');
 
     // Evaluate outside the mutation (async/AI) then persist atomically.
-    const preState = await loadWorkspace(userId);
     const question = preState.questions[payload.question_id];
     if (!question || question.user_id !== userId) throw new Error('Question not found');
     const session = preState.sessions.find((s) => s.id === payload.session_id && s.user_id === userId);
@@ -929,7 +903,6 @@ static async submitAnswer(
       if (evaluation.is_correct) liveSession.correct_answers += 1;
       liveSession.total_score_sum = (liveSession.total_score_sum || 0) + evaluation.score;
       liveSession.updated_at = now;
-      liveSession.follow_up_depth = 0;
 
       // Topic mastery update.
       const topicKey = (liveQuestion.topic || 'General').trim();
@@ -999,7 +972,40 @@ static async submitAnswer(
       liveProject.current_difficulty = Math.max(liveProject.current_difficulty || 1, ...projectMasteries.map((m) => m.current_difficulty), 1);
       liveProject.updated_at = now;
 
-      // Streak update.
+      // SH!T 2.0: deterministic gameplay, concept-specific mastery and XP.
+      const conceptKey = liveQuestion.concept_id || liveSession.blueprint?.items[Math.max(0, liveSession.questions_attempted - 1)]?.concept_id || `topic:${topicKey.toLowerCase()}`;
+      const historyCorrect = state.attempts.filter((a) => a.project_id === liveProject.id && a.is_correct).length;
+      const { game: nextGameplay, award } = applyGameplayAnswer(
+        {
+          game: state.gameplay || emptyGameplay(now),
+          projectId: liveProject.id,
+          conceptId: conceptKey,
+          topic: topicKey,
+          question: liveQuestion,
+          evaluation,
+          difficultyAfter: evalResult.new_difficulty,
+          now,
+        },
+        {
+          sessionTotal: liveSession.questions_attempted,
+          sessionCorrect: liveSession.correct_answers,
+          sessionComplete: liveSession.questions_attempted >= (liveSession.question_limit || 10),
+          historyCorrect,
+          historyTotal: state.attempts.filter((a) => a.project_id === liveProject.id).length,
+        }
+      );
+      const prevConceptState = (state.gameplay || emptyGameplay(now)).concepts[conceptKey]?.state;
+      state.gameplay = nextGameplay;
+      liveSession.xp_earned = (liveSession.xp_earned || 0) + award.xp_gained;
+      if (award.mastery_state !== prevConceptState && ['proficient', 'mastered'].includes(award.mastery_state)) {
+        liveSession.concepts_improved = Array.from(new Set([...(liveSession.concepts_improved || []), topicKey]));
+      }
+      if (award.mastery_state === 'mastered') {
+        liveSession.concepts_mastered = Array.from(new Set([...(liveSession.concepts_mastered || []), topicKey]));
+      }
+      liveSession.recommended_next_challenge = recommendNextChallenge(nextGameplay, liveProject.title);
+
+      // Preserve daily activity streak (consecutive days) alongside the correct-answer streak.
       const streakUpdate = calculateStreakUpdate(state.streaks.current_streak, state.streaks.longest_streak, state.streaks.last_activity_date, new Date(now));
       state.streaks = {
         ...state.streaks,
@@ -1016,32 +1022,56 @@ static async submitAnswer(
       let nextQuestion: Question | null = findUnansweredQuestions(state, liveSession.id)[0] || null;
       let followUp: Question | null = null;
 
-      // Dynamic follow-up: only when not at the end and policy allows.
-      if (!isBatchComplete && evaluation.score < 92) {
-        const allowFollowUp = config.follow_up_policy !== 'brief' && (config.follow_up_policy === 'always' || (config.follow_up_policy === 'progressive' && evaluation.score < 80));
-        if (allowFollowUp) {
-          const followUpDepth = (liveSession.follow_up_depth || 0) + 1;
-          if (followUpDepth <= config.max_follow_up_depth) {
-            const nextDifficulty = evalResult.new_difficulty;
-            const phase = resolvePhase(mode, answered, limit);
-            followUp = buildFallbackForTopic({
-              state,
-              project: liveProject,
-              session: { ...liveSession, follow_up_depth: followUpDepth },
-              topic: topicKey,
-              difficulty: nextDifficulty,
-              orderIndex: answered + 1,
-              phase,
-              previousAttempt: { question: liveQuestion, attempt },
-            });
-            followUp.parent_question_id = liveQuestion.id;
-            followUp.follow_up_depth = followUpDepth;
-            state.questions[followUp.id] = followUp;
-            liveSession.follow_up_depth = followUpDepth;
-            // Replace the next unanswered question in-place by making it next in order (keep original around for history).
-            nextQuestion = followUp;
-          }
-        }
+      // Follow-up control: at most ONE targeted remediation per original question,
+      // never a chain, and always an easier MCQ on the same underlying concept.
+      const parentIds = new Set(liveSession.follow_up_parent_ids || []);
+      const isFollowUp = Boolean(
+        liveQuestion.is_remediation ||
+        (liveQuestion.follow_up_depth || 0) > 0 ||
+        liveQuestion.parent_question_id
+      );
+      const remediationAllowed =
+        config.follow_up_policy !== 'brief' &&
+        !isBatchComplete &&
+        !isFollowUp &&
+        !parentIds.has(liveQuestion.id) &&
+        evaluation.score < 65;
+
+      if (remediationAllowed) {
+        const conceptMap = state.conceptMaps?.[liveProject.id] || getOrBuildConceptMap({ project: liveProject, masteries: state.topicMasteries }).map;
+        const remediationBlueprint = buildRemediationBlueprintItem({
+          map: conceptMap,
+          topic: topicKey,
+          conceptId: liveQuestion.concept_id,
+          currentDifficulty: evalResult.new_difficulty,
+          parentQuestionId: liveQuestion.id,
+          misconception: award.misconception,
+        });
+        const phase = resolvePhase(mode, answered, limit);
+        followUp = buildFallbackForTopic({
+          state,
+          project: liveProject,
+          session: liveSession,
+          topic: remediationBlueprint.topic,
+          difficulty: remediationBlueprint.difficulty,
+          orderIndex: answered + 1,
+          phase,
+          previousAttempt: { question: liveQuestion, attempt },
+          blueprint: remediationBlueprint,
+          conceptMap,
+          followUpDepth: 1,
+        });
+        followUp.parent_question_id = liveQuestion.id;
+        followUp.follow_up_depth = 1;
+        followUp.order_index = answered + 0.5;
+        followUp.is_remediation = true;
+        followUp.concept_id = remediationBlueprint.concept_id;
+        followUp.blueprint_objective = remediationBlueprint.learning_objective;
+        state.questions[followUp.id] = followUp;
+        parentIds.add(liveQuestion.id);
+        liveSession.follow_up_parent_ids = Array.from(parentIds).slice(-100);
+        liveSession.follow_up_depth = 1;
+        nextQuestion = followUp;
       }
 
       if (isBatchComplete) {
@@ -1079,6 +1109,10 @@ static async submitAnswer(
         next_question: nextQuestion,
         follow_up: followUp,
         report: liveSession.report || null,
+        gameplay: award,
+        concepts_improved: liveSession.concepts_improved || [],
+        concepts_mastered: liveSession.concepts_mastered || [],
+        recommended_next_challenge: liveSession.recommended_next_challenge || null,
       };
 
       return responsePayload;
@@ -1187,12 +1221,18 @@ static async submitAnswer(
       weakest_topics: weakest,
       sessions_completed: sessionsCompleted,
       mock_interviews_completed: mockInterviewsCompleted,
+      gameplay: state.gameplay || null,
     };
   }
 
   static async getMasteryProfile(userId: string): Promise<MasteryProfile> {
     const state = await loadWorkspace(userId);
-    return buildMasteryProfile(state, userId);
+    const profile = buildMasteryProfile(state, userId);
+    return {
+      ...profile,
+      gameplay: state.gameplay || null,
+      concept_maps: state.conceptMaps || {},
+    };
   }
 
   static async getSessionSummary(userId: string, sessionId: string): Promise<SessionSummary | null> {
@@ -1288,6 +1328,15 @@ static async submitAnswer(
     return state.uploadJobs.find((j) => j.id === jobId && j.user_id === userId) || null;
   }
 
+  static async getRecentSessions(userId: string, limit = 6): Promise<SessionSummary[]> {
+    const state = await loadWorkspace(userId);
+    const sessions = state.sessions.filter((s) => s.user_id === userId)
+      .sort((a,b)=> new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
+      .slice(0, limit);
+    const projects = state.projects.filter((p) => p.user_id === userId);
+    return summarizeSessions(sessions, projects);
+  }
+
   static async getProjectSessionHistory(userId: string, projectId: string): Promise<SessionSummary[]> {
     const state = await loadWorkspace(userId);
     const sessions = state.sessions.filter((s) => s.user_id === userId && s.project_id === projectId);
@@ -1298,6 +1347,184 @@ static async submitAnswer(
   static async getSessionQuestionsForUser(userId: string, sessionId: string): Promise<Question[]> {
     const state = await loadWorkspace(userId);
     return getSessionQuestions(state, sessionId).filter((q) => q.user_id === userId);
+  }
+
+
+  // ---------------- GitHub (additive, read-only) ----------------
+  static async getGitHubConnection(userId: string): Promise<import('@/types').GitHubConnection | null> {
+    const state = await loadWorkspace(userId);
+    return (state.githubConnection as import('@/types').GitHubConnection | null) || null;
+  }
+
+  static async setGitHubConnection(userId: string, conn: import('@/types').GitHubConnection | null): Promise<void> {
+    await mutateWorkspace(userId, (state) => { state.githubConnection = conn; return null; });
+  }
+
+  static async getGitHubState(userId: string) {
+    const state = await loadWorkspace(userId);
+    const conn = state.githubConnection as import('@/types').GitHubConnection | null | undefined;
+    const snapshots = Object.values((state.githubSnapshots || {}) as Record<string, import('@/types').GitHubRepoSnapshot>)
+      .filter((s) => s && s.user_id === userId)
+      .sort((a,b)=> new Date(b.analyzed_at).getTime() - new Date(a.analyzed_at).getTime());
+    const jobs = ((state.githubJobs || []) as import('@/types').GitHubIngestionJob[])
+      .filter((j)=>j.user_id===userId)
+      .sort((a,b)=> new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0,20);
+    return {
+      configured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
+      appInstallUrl: process.env.GITHUB_APP_SLUG ? `https://github.com/apps/${process.env.GITHUB_APP_SLUG}/installations/new` : null,
+      connection: conn ? {
+        connected: Boolean(conn.connected && !conn.revoked_at),
+        username: conn.username,
+        avatar_url: conn.avatar_url,
+        scopes: conn.scopes || [],
+        updated_at: conn.updated_at,
+        last_error: conn.last_error || null,
+        hasToken: Boolean(conn.token_ciphertext),
+      } : { connected: false },
+      snapshots: snapshots.map((s)=>({ id:s.id, repo:s.repo, branch:s.branch, commit_sha:s.commit_sha, analyzed_at:s.analyzed_at, file_count_scanned:s.file_count_scanned, files_skipped:s.files_skipped, concept_count:s.concepts.length, evidence_count:s.evidence.length, summary:s.summary })),
+      jobs,
+    };
+  }
+
+  static async createGitHubIngestionJob(userId: string, repoFullName: string): Promise<import('@/types').GitHubIngestionJob> {
+    const job: import('@/types').GitHubIngestionJob = {
+      id: id('ghjob'), user_id: userId, repo_full_name: repoFullName,
+      status: 'queued', stage: 'Queued', progress: 0, cancel_requested: false,
+      created_at: nowIso(), updated_at: nowIso(), started_at: null, completed_at: null, error: null,
+    };
+    await mutateWorkspace(userId, (state) => {
+      const jobs = ((state.githubJobs || []) as import('@/types').GitHubIngestionJob[]);
+      jobs.unshift(job);
+      state.githubJobs = jobs.slice(0, 100);
+      return null;
+    });
+    return job;
+  }
+
+  static async updateGitHubIngestionJob(userId: string, jobId: string, patch: Partial<import('@/types').GitHubIngestionJob>): Promise<import('@/types').GitHubIngestionJob | null> {
+    return mutateWorkspace(userId, (state) => {
+      const jobs = ((state.githubJobs || []) as import('@/types').GitHubIngestionJob[]);
+      const idxj = jobs.findIndex((j)=>j.id===jobId && j.user_id===userId);
+      if (idxj === -1) return null;
+      jobs[idxj] = { ...jobs[idxj], ...patch, updated_at: nowIso() };
+      state.githubJobs = jobs;
+      return jobs[idxj];
+    });
+  }
+
+  static async getGitHubIngestionJob(userId: string, jobId: string): Promise<import('@/types').GitHubIngestionJob | null> {
+    const state = await loadWorkspace(userId);
+    return (((state.githubJobs || []) as import('@/types').GitHubIngestionJob[]).find((j)=>j.id===jobId && j.user_id===userId) || null);
+  }
+
+  static async requestCancelGitHubJob(userId: string, jobId: string): Promise<boolean> {
+    const job = await DataRepository.updateGitHubIngestionJob(userId, jobId, { cancel_requested: true, stage: 'Cancel requested?' });
+    return Boolean(job);
+  }
+
+  static async saveGitHubSnapshot(userId: string, snapshot: import('@/types').GitHubRepoSnapshot): Promise<void> {
+    await mutateWorkspace(userId, (state) => {
+      const snapshots = { ...((state.githubSnapshots || {}) as Record<string, import('@/types').GitHubRepoSnapshot>) };
+      snapshots[snapshot.id] = { ...snapshot, user_id: userId };
+      state.githubSnapshots = snapshots;
+      return null;
+    });
+  }
+
+  static async getGitHubSnapshotForProject(userId: string, snapshotId: string): Promise<import('@/types').GitHubRepoSnapshot | null> {
+    const state = await loadWorkspace(userId);
+    const snap = ((state.githubSnapshots || {}) as Record<string, import('@/types').GitHubRepoSnapshot>)[snapshotId];
+    return snap && snap.user_id === userId ? snap : null;
+  }
+  static async importGitHubSnapshotAsProject(userId: string, snapshotId: string): Promise<{ projectId: string } | null> {
+    const state = await loadWorkspace(userId);
+    const snap = ((state.githubSnapshots || {}) as Record<string, import('@/types').GitHubRepoSnapshot>)[snapshotId];
+    if (!snap || snap.user_id !== userId) return null;
+    const existing = state.projects.find((p) => p.user_id === userId && (p.project_metadata as unknown as { github_repo?: { full_name?: string; commit_sha?: string } })?.github_repo?.full_name === snap.repo.full_name && (p.project_metadata as unknown as { github_repo?: { full_name?: string; commit_sha?: string } })?.github_repo?.commit_sha === snap.commit_sha);
+    if (existing) return { projectId: existing.id };
+
+    const title = snap.repo.name || snap.repo.full_name;
+    const description = snap.summary.readme_summary || snap.repo.description || ('Imported from GitHub repository ' + snap.repo.full_name + '.');
+    const technologies = Array.from(new Set([...(snap.summary.languages||[]), ...(snap.summary.frameworks||[]), ...(snap.summary.dependencies||[])]));
+    const evidenceNotes = (snap.evidence || []).slice(0, 12).map((e) => e.path + ': ' + e.excerpt.slice(0, 180));
+    const interviewTopics = Array.from(new Set([...(snap.concepts||[]).map((c)=>c.concept), ...snap.summary.architecture_signals, ...snap.summary.api_signals, ...snap.summary.data_signals, ...snap.summary.auth_signals].filter(Boolean))).slice(0, 16);
+    const now = nowIso();
+    const project: Project = {
+      id: id('proj'),
+      user_id: userId,
+      resume_id: undefined,
+      title,
+      category: 'GitHub Repository',
+      description,
+      technologies,
+      extracted_content: {
+        problem_statement: description,
+        objective: 'Understand and defend implementation decisions in ' + snap.repo.full_name + '.',
+        technical_stack: technologies,
+        tools_used: Array.from(new Set([...(snap.summary.scripts||[]), ...(snap.summary.infra_signals||[])])),
+        methodologies: snap.summary.testing_signals || [],
+        implementation_details: evidenceNotes,
+        important_concepts: interviewTopics,
+        quantitative_claims: [],
+        numerical_values: [],
+        results: [],
+        assumptions: [],
+        interview_topics: interviewTopics,
+        knowledge_areas: interviewTopics,
+      },
+      project_metadata: {
+        raw_bullet_points: [],
+        associated_file_names: (snap.evidence || []).map((e)=>e.path).slice(0, 30),
+        explicit_resume_claims: [],
+        supported_by_docs: evidenceNotes,
+        inferred_by_ai: [],
+        unverified_points: snap.summary.risky_claim_signals || [],
+        claim_assessments: [],
+        document_excerpts: (snap.evidence || []).slice(0, 12).map((e)=>({ file_name: e.path, excerpt: e.excerpt.slice(0, 500) })),
+        analysis_source: 'deterministic_fallback',
+        github_repo: { full_name: snap.repo.full_name, branch: snap.branch, commit_sha: snap.commit_sha, analyzed_at: snap.analyzed_at, html_url: snap.repo.html_url, private: snap.repo.private },
+        github_evidence: (snap.evidence || []).slice(0, 20).map((e)=>({ id:e.id, path:e.path, start_line:e.start_line, end_line:e.end_line, excerpt:e.excerpt.slice(0, 500), kind:e.kind, commit_sha:e.commit_sha, branch:e.branch })),
+        github_snapshot_id: snap.id,
+      } as Project['project_metadata'],
+      current_difficulty: 1,
+      created_at: now,
+      updated_at: now,
+      questions_attempted: 0,
+      accuracy_rate: 0,
+      average_score: 0,
+      last_practiced_at: null,
+      topic_count: interviewTopics.length,
+    };
+
+    await mutateWorkspace(userId, (st) => {
+      st.projects.push(project);
+      const conceptMap = {
+        version: 1 as const,
+        project_id: project.id,
+        fingerprint: 'github:' + snap.repo.full_name + ':' + snap.commit_sha,
+        generated_at: now,
+        concepts: (snap.concepts || []).map((c, i) => ({
+          id: c.id || ('ghc_' + i),
+          concept: c.concept,
+          topic: c.concept,
+          role: c.role,
+          parent_id: null,
+          related_ids: [],
+          prerequisite_ids: [],
+          difficulty: c.role === 'fundamental' ? 1 : c.role === 'advanced' ? 4 : 2,
+          learning_objective: c.why,
+          source: 'project_document' as const,
+          source_excerpt: (snap.evidence.find((e)=>c.evidence_ids.includes(e.id))?.excerpt || '').slice(0, 180),
+          mastery_state: 'unseen' as const,
+          evidence_ids: c.evidence_ids,
+          confidence: c.confidence,
+        })),
+      };
+      st.conceptMaps = { ...(st.conceptMaps || {}), [project.id]: conceptMap as unknown as ConceptMap };
+      return null;
+    });
+    return { projectId: project.id };
   }
 
   static async deleteUserData(userId: string): Promise<void> {

@@ -137,6 +137,14 @@ export async function GET() {
           adminConfigured: isFirebaseAdminConfigured(),
           mode: firebaseResult.mode,
         },
+        github: {
+          configured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
+          connected: false,
+          mode: process.env.GITHUB_APP_SLUG ? 'oauth_plus_app_install' : 'oauth_read_user',
+          message: !process.env.GITHUB_CLIENT_ID || !process.env.GITHUB_CLIENT_SECRET
+            ? 'GitHub OAuth is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET.'
+            : 'GitHub OAuth configured. Users must connect explicitly; tokens are server-side only.',
+        },
         blob: {
           configured: durableStore,
           connected: durableStore,

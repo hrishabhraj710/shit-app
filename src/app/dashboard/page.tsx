@@ -74,14 +74,10 @@ export default function DashboardPage() {
           const data = (await historyRes.json()) as HistoryPage;
           setRecentAttempts(data.items || []);
         }
-        if (loadedProjects.length > 0) {
-          const sessionLists = await Promise.all(loadedProjects.map(async (p) => {
-            const r = await fetch(`/api/projects/${p.id}`);
-            if (!r.ok) return [] as SessionSummary[];
-            const d = (await r.json()) as { sessions?: SessionSummary[] };
-            return d.sessions || [];
-          }));
-          setSessions(sessionLists.flat().sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()).slice(0, 6));
+        const sRes = await fetch('/api/sessions?limit=6');
+        if (sRes.ok) {
+          const sd = (await sRes.json()) as { sessions?: SessionSummary[] };
+          setSessions(sd.sessions || []);
         }
       } catch (err: unknown) {
         console.error('Error fetching dashboard data:', err);
@@ -136,6 +132,30 @@ export default function DashboardPage() {
             </Link>
           </div>
         )}
+
+        {/* SH!T 2.0 gameplay summary */}
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Player Level</p>
+            <p className="mt-1 text-2xl font-black text-neutral-950">Lv {metrics?.gameplay?.level ?? 1}</p>
+            <p className="text-[11px] text-neutral-500">{(metrics?.gameplay?.xp_total ?? 0) % 100}/100 XP to next</p>
+          </div>
+          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Total XP</p>
+            <p className="mt-1 text-2xl font-black text-neutral-950">{metrics?.gameplay?.xp_total ?? 0}</p>
+            <p className="text-[11px] text-neutral-500">Correct and recovery answers earn XP</p>
+          </div>
+          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Correct Streak</p>
+            <p className="mt-1 text-2xl font-black text-neutral-950">{metrics?.gameplay?.correct_answer_streak ?? 0} <span className="text-sm font-semibold text-neutral-500">best {metrics?.gameplay?.best_correct_answer_streak ?? 0}</span></p>
+            <p className="text-[11px] text-neutral-500">Consecutive correct answers</p>
+          </div>
+          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Concepts Mastered</p>
+            <p className="mt-1 text-2xl font-black text-neutral-950">{Object.values(metrics?.gameplay?.concepts ?? {}).filter((c) => c.state === 'mastered').length}</p>
+            <p className="text-[11px] text-neutral-500">Repeated evidence, not lucky guesses</p>
+          </div>
+        </div>
 
         {/* PERFORMANCE DASHBOARD: 4 METRICS CARDS */}
         <div className="mt-8">

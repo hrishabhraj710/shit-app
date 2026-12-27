@@ -438,7 +438,14 @@ Return JSON with keys:
   });
 
   const weighted = weightedScore(parsed.dimension_scores, config.scoring_weights);
-  const score = Math.max(0, Math.min(100, Math.round(parsed.score * 0.5 + weighted * 0.5)));
+  const aiScore = Math.max(0, Math.min(100, Math.round(parsed.score * 0.5 + weighted * 0.5)));
+  // Anti-false-rejection guard: when the deterministic rubric finds clear evidence of
+  // an adequate/strong answer but the live model returns a harsh incorrect score,
+  // floor the result at the passing boundary instead of punishing the candidate.
+  const rubricResult = evaluateOpenTextFallback(params);
+  const score = aiScore < 65 && (rubricResult.verdict === 'adequate' || rubricResult.verdict === 'strong')
+    ? Math.max(65, Math.round((aiScore + rubricResult.score) / 2))
+    : aiScore;
   const missing = Array.from(new Set(parsed.missing_concepts.map((s) => normalizeWhitespace(s)).filter(Boolean))).slice(0, 6);
 
   return {

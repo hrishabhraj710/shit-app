@@ -106,7 +106,19 @@ test.describe('SH!T core user journey (deterministic mode)', () => {
 
   test('unauthenticated dashboard shows no private resume/session data', async ({ page }) => {
     await page.goto('/dashboard');
-    await expect(page.getByText('Uploaded Resumes (0)')).toBeVisible();
+    // Production/auth-gated behavior may redirect anonymous users to login.
+    // Either outcome is acceptable as long as no private workspace data is exposed.
+    const loginHeading = page.getByRole('heading', { name: /Welcome Back/i });
+    const emptyUploads = page.getByText('Uploaded Resumes (0)');
+    const outcome = await Promise.race([
+      loginHeading.waitFor({ state: 'visible', timeout: 15_000 }).then(() => 'login' as const),
+      emptyUploads.waitFor({ state: 'visible', timeout: 15_000 }).then(() => 'empty' as const),
+    ]);
+    if (outcome === 'login') {
+      await expect(page.getByText('No practice sessions yet.')).toHaveCount(0);
+      await expect(page.getByText('jane-doe.txt')).toHaveCount(0);
+      return;
+    }
     await expect(page.getByText('No resumes uploaded yet.')).toBeVisible();
     await expect(page.getByText('No practice sessions yet.')).toBeVisible();
   });

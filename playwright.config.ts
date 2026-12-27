@@ -21,10 +21,11 @@ export default defineConfig({
     { name: 'chromium-mobile', use: { ...devices['Pixel 5'] } },
   ],
   webServer: {
-    command: `npm run dev -- --port ${PORT} --hostname 127.0.0.1`,
+    // Use an optimized production build for stable E2E timing (no dev recompiles).
+    command: `npm run build --webpack && npm run start -- --port ${PORT} --hostname 127.0.0.1`,
     url: BASE_URL,
     reuseExistingServer: false,
-    timeout: 180_000,
+    timeout: 300_000,
     env: {
       AI_DISABLE_EXTERNAL_CALLS: 'true',
       AI_FORCE_DETERMINISTIC: 'true',

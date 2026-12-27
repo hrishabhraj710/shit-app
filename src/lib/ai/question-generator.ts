@@ -5,6 +5,7 @@
   MockPhase,
   Project,
   Question,
+  QuestionBlueprintItem,
   QuestionResponseFormat,
   QuestionRubric,
   QuestionType,
@@ -79,14 +80,20 @@ export interface GenerateQuestionContext {
   followUpDepth?: number;
   parentQuestionId?: string | null;
   seed?: string;
+  /** SH!T 2.0: structured blueprint slot and reusable resume intelligence. */
+  blueprint?: QuestionBlueprintItem | null;
+  conceptMap?: import('@/types').ConceptMap | null;
+  cacheKey?: string;
+  abortSignal?: AbortSignal;
 }
 
+// MCQ-first at every level; open-ended reasoning is reserved for upper levels.
 const LEVEL_TYPE_POOLS: Record<number, QuestionType[]> = {
-  1: ['multiple_choice', 'open_ended', 'multiple_choice', 'debugging'],
-  2: ['open_ended', 'debugging', 'architecture', 'multiple_choice', 'numerical'],
-  3: ['numerical', 'claim_verification', 'open_ended', 'business_case', 'what_if'],
-  4: ['what_if', 'compare_defend', 'reverse_engineering', 'architecture', 'debugging', 'cross_questioning'],
-  5: ['architecture', 'simulation', 'cross_questioning', 'reverse_engineering', 'what_if', 'debugging'],
+  1: ['multiple_choice', 'multiple_choice', 'multiple_choice', 'multiple_choice'],
+  2: ['multiple_choice', 'multiple_choice', 'multiple_choice', 'debugging', 'numerical'],
+  3: ['multiple_choice', 'multiple_choice', 'numerical', 'claim_verification', 'business_case'],
+  4: ['multiple_choice', 'multiple_choice', 'what_if', 'compare_defend', 'architecture', 'debugging'],
+  5: ['multiple_choice', 'architecture', 'compare_defend', 'cross_questioning', 'simulation', 'reverse_engineering'],
 };
 
 export function normalizeQuestionType(raw: unknown): QuestionType {
@@ -181,7 +188,17 @@ export function buildProjectBrief(project: Project): string {
         excerpts.map((d) => `[${d.file_name}] ${truncate(d.excerpt, 500)}`).join(' | ')
     );
   }
-  return truncate(lines.join('\n'), 5500);
+  const repo = (project.project_metadata as unknown as { github_repo?: { full_name: string; branch: string; commit_sha: string } })?.github_repo;
+  if (repo) lines.push(`GitHub source (read-only): ${repo.full_name} @ ${repo.branch} (ref/SHA: ${repo.commit_sha})`);
+  const ghEvidence = (project.project_metadata as unknown as { github_evidence?: Array<{ path: string; start_line?: number; end_line?: number; excerpt: string; kind: string }> })?.github_evidence || [];
+  if (ghEvidence.length) {
+    lines.push('Repository evidence excerpts (verified scanned files; do not invent unseen behavior):');
+    for (const ev of ghEvidence.slice(0, 10)) {
+      const loc = ev.start_line ? `:${ev.start_line}${ev.end_line ? '-' + ev.end_line : ''}` : '';
+      lines.push(`- [${ev.kind}] ${ev.path}${loc}: ${truncate(ev.excerpt.replace(/\s+/g, ' '), 260)}`);
+    }
+  }
+  return truncate(lines.join('\n'), 7000);
 }
 
 function modeDirective(mode: InterviewMode, config?: InterviewModeConfig): string {
@@ -207,17 +224,11 @@ export function allowsFollowUp(
   previousScore: number | null,
   currentDepth: number
 ): boolean {
+  // Single contextual remediation per original question; never a chain.
   const nextDepth = currentDepth + 1;
-  if (nextDepth > config.max_follow_up_depth) return false;
-  if (mode === 'rapid_fire') return false;
-  if (mode === 'mock_interview' || mode === 'interview_battle') {
-    // Progressive: follow up unless the answer was nearly perfect and this is already a deep chain.
-    return previousScore === null ? false : previousScore < 92 && nextDepth <= config.max_follow_up_depth;
-  }
-  if (mode === 'claim_defender' || mode === 'weakness_hunter' || mode === 'adaptive') {
-    return previousScore === null ? false : previousScore < 90;
-  }
-  return false;
+  if (nextDepth > 1 || nextDepth > config.max_follow_up_depth) return false;
+  if (mode === 'rapid_fire' || config.follow_up_policy === 'brief') return false;
+  return previousScore !== null && previousScore < 65;
 }
 
 export function chooseQuestionType(ctx: GenerateQuestionContext): QuestionType {
@@ -225,6 +236,15 @@ export function chooseQuestionType(ctx: GenerateQuestionContext): QuestionType {
   const config = ctx.modeConfig || getModeConfig(mode);
   const level = Math.max(1, Math.min(5, ctx.targetDifficulty || 1));
   const allowed = allowedTypesFor(mode, config, level);
+
+  // Blueprint and remediation slots are authoritative: MCQ-first, no random essays.
+  if (ctx.blueprint) {
+    if (ctx.blueprint.response_format === 'multiple_choice') return 'multiple_choice';
+    if (config.question_types.includes(ctx.blueprint.question_type)) return ctx.blueprint.question_type;
+  }
+  if (ctx.followUpDepth && ctx.followUpDepth > 0 && (ctx.previousAttempt?.evaluation.score ?? 0) < 65) {
+    return config.question_types.includes('multiple_choice') ? 'multiple_choice' : allowed[0];
+  }
 
   const prev = ctx.previousAttempt;
   const depth = ctx.followUpDepth || 0;
@@ -268,13 +288,18 @@ export function chooseResponseFormat(
   ctx: GenerateQuestionContext
 ): QuestionResponseFormat {
   const mode = ctx.mode || 'adaptive';
+  const planned = ctx.blueprint?.response_format;
+  if (planned) return planned;
+  const level = Math.max(1, Math.min(5, ctx.targetDifficulty || 1));
   if (type === 'multiple_choice') return 'multiple_choice';
+  // Foundation and Application never require typing.
+  if (level <= 2) return 'multiple_choice';
   if (type === 'numerical') return 'numerical';
+  // Analytical and Challenger stay MCQ-first unless the blueprint explicitly asks for typed output.
+  if (level <= 4) return 'multiple_choice';
   if (type === 'claim_verification') {
     const claim = pickClaimTarget(ctx);
     if (claim && extractNumbers(claim || '').length > 0 && mode !== 'claim_defender') return 'numerical';
-    const hasNum = extractNumbers(claim || '').length > 0;
-    if (claim && hasNum && ctx.questionIndex % 3 === 2) return 'numerical';
     return 'open_text';
   }
   if (mode === 'rapid_fire' && (type === 'debugging' || type === 'open_ended')) {
@@ -300,12 +325,12 @@ function pickClaimTarget(ctx: GenerateQuestionContext): string | null {
   return pool[Math.floor(rand() * pool.length)];
 }
 
-function numericTarget(claim: string): { multiplier: number; expected: number; unit: string; question: string; hint: string } | null {
+function numericTarget(claim: string, multiplierOverride?: number): { multiplier: number; expected: number; unit: string; question: string; hint: string } | null {
   const nums = extractNumbers(claim);
   if (nums.length === 0) return null;
   const rand = seededRandom(claim);
   const multipliers = [1.5, 2, 2.5, 3];
-  const multiplier = multipliers[Math.floor(rand() * multipliers.length)];
+  const multiplier = multiplierOverride ?? multipliers[Math.floor(rand() * multipliers.length)];
   const num = nums[0];
 
   if (num.unit === '%') {
@@ -319,7 +344,7 @@ function numericTarget(claim: string): { multiplier: number; expected: number; u
         expected,
         unit: '%',
         question: `Your resume states "${claim}". If the failure downtime increases by ${multiplier}x while everything else stays constant, what does the availability become (in %)?`,
-        hint: `Downtime is 100 âˆ’ ${availability} = ${Number(downtime.toFixed(2))}%. Multiply downtime by ${multiplier}, then subtract from 100.`,
+        hint: `Downtime is 100 − ${availability} = ${Number(downtime.toFixed(2))}%. Multiply downtime by ${multiplier}, then subtract from 100.`,
       };
     }
   }
@@ -331,7 +356,7 @@ function numericTarget(claim: string): { multiplier: number; expected: number; u
     expected,
     unit: num.unit,
     question: `Your resume states "${claim}". If the underlying capacity scales by ${multiplier}x under the same design, what is the new value (in${unitLabel || ' the same unit'})?`,
-    hint: `Multiply the stated value ${num.raw} by ${multiplier}. Expected â‰ˆ ${expected}${unitLabel}.`,
+    hint: `Multiply the stated value ${num.raw} by ${multiplier}. Expected ≈ ${expected}${unitLabel}.`,
   };
 }
 
@@ -406,13 +431,154 @@ function mcqFromFacts(
   wrongTexts: string[],
   seed: string
 ): { options: [string, string, string, string]; correct_option: CorrectOption } {
+  const clean = (s: string, max = 180) => truncate(normalizeWhitespace(s), max);
   const base: [string, string, string, string] = [
-    correctText,
-    wrongTexts[0] || 'It is not part of the implementation described for this project.',
-    wrongTexts[1] || 'It is only used for visual styling and has no functional role.',
-    wrongTexts[2] || 'It removes the need for validation, testing or monitoring.',
+    clean(correctText),
+    clean(wrongTexts[0] || correctText),
+    clean(wrongTexts[1] || correctText),
+    clean(wrongTexts[2] || correctText),
   ];
-  return shuffleOptions(base, 'A', seed);
+  // Balance option lengths uniformly so the correct answer is never identifiable by length.
+  const sortedLengths = base.map((o) => o.length).sort((a, b) => a - b);
+  const targetLength = Math.min(180, Math.max(36, Math.round((sortedLengths[1] + sortedLengths[2]) / 2)));
+  const balanced = base.map((o) => padOrTrim(o, targetLength));
+  return shuffleOptions(balanced, 'A', seed);
+}
+
+function padOrTrim(text: string, targetLength: number): string {
+  const trimmed = truncate(text, targetLength);
+  if (trimmed.length >= targetLength - 8) return trimmed;
+  const filler = ' — grounded in the documented project details';
+  let out = trimmed;
+  while (out.length < targetLength - 6) {
+    out += filler.slice(0, Math.min(filler.length, targetLength - out.length));
+  }
+  return out;
+}
+
+/** Build an MCQ whose distractors are grounded in the learner's own project (mismatched pairings), never absurd. */
+function buildGroundedMcq(
+  ctx: GenerateQuestionContext,
+  facts: FallbackFacts,
+  seed: string,
+  topic: string,
+  prefix: string,
+  difficulty: number
+): {
+  question_text: string;
+  options: [string, string, string, string];
+  correct_option: CorrectOption;
+  explanation: string;
+  learning_objective: string;
+  source_type: SourceType;
+  evidence_status: EvidenceStatus;
+  expected_points: string[];
+  required_concepts: string[];
+} | null {
+  const labels = uniqueStrings([topic, ...facts.concepts, ...facts.techs, ...facts.topics]);
+  const groundedDetails = uniqueStrings([...facts.details, ...facts.results, ...facts.claims]);
+
+  const history = ctx.history || [];
+
+  // Level 3+ numerical MCQ: rotate claims and multipliers to avoid repetitive stems.
+  if (difficulty >= 3) {
+    const numericClaims = uniqueStrings(facts.claims.filter((c) => numericTarget(c) !== null));
+    for (const claim of seededShuffle(numericClaims, `${seed}:claims`)) {
+      for (const multiplier of seededShuffle([1.25, 1.5, 2, 2.5, 3], `${seed}:mul`)) {
+        const target = numericTarget(claim, multiplier);
+        if (!target) continue;
+        const expected = target.expected;
+        const distractorNumbers = uniqueNumbers([
+          Number((Math.abs(expected) * 0.5).toFixed(2)),
+          Number((Math.abs(expected) * 2).toFixed(2)),
+          Number((Math.abs(expected) * 1.25).toFixed(2)),
+          Number((Math.abs(expected) * 0.8).toFixed(2)),
+        ]);
+        const numericDistractors = distractorNumbers.slice(0, 3).map((n) => `${n}${target.unit ? ' ' + target.unit : ''}`);
+        if (numericDistractors.length !== 3) continue;
+        const unit = target.unit ? ` (${target.unit})` : '';
+        const stem = `${prefix}For ${topic}: ${target.question.replace(/\(in[^)]*\)/, `(select the correct value${unit})`)}`;
+        if (isDuplicateQuestion(stem, history)) continue;
+        const shuffled = mcqFromFacts(stem, `${expected}${target.unit ? ' ' + target.unit : ''}`, numericDistractors, `${seed}:num-mcq:${multiplier}`);
+        return {
+          question_text: stem,
+          options: shuffled.options,
+          correct_option: shuffled.correct_option,
+          explanation: `${target.hint} The stated resume claim is "${truncate(claim, 140)}".`,
+          learning_objective: 'Interpret and calculate with a quantitative claim from your resume',
+          source_type: 'resume_claim',
+          evidence_status: statusForClaim(ctx.project, claim),
+          expected_points: [`Correct value: ${expected}${target.unit ? ' ' + target.unit : ''}`, 'Derivation from the stated claim'],
+          required_concepts: [topic, 'Quantitative reasoning'],
+        };
+      }
+    }
+  }
+
+  const pairs = groundedDetails
+    .map((detail) => ({
+      detail,
+      labels: labels.filter((l) => detail.toLowerCase().includes(l.toLowerCase()) || l.toLowerCase().includes(detail.toLowerCase().slice(0, 16))),
+    }))
+    .filter((p) => p.labels.length > 0);
+
+  const exactMatches = pairs.filter((p) => p.labels.some((l) => l.toLowerCase() === topic.toLowerCase()));
+  const partialMatches = pairs.filter((p) => p.labels.some((l) => l.toLowerCase().includes(topic.toLowerCase()) || topic.toLowerCase().includes(l.toLowerCase())));
+  const candidates = [
+    ...seededShuffle(exactMatches, `${seed}:exact`),
+    ...seededShuffle(partialMatches, `${seed}:partial`),
+    ...seededShuffle(pairs, `${seed}:pairs`),
+  ];
+  const templates = [
+    (label: string) => `${prefix}In "${ctx.project.title}", which detail is directly tied to ${label} in your resume or project documents?`,
+    (label: string) => `${prefix}Your project lists ${label}. Which documented implementation detail supports it?`,
+    (label: string) => `${prefix}For ${label} in "${ctx.project.title}", which statement matches the documented implementation?`,
+    (label: string) => `${prefix}Which documented evidence best substantiates ${label} for ${ctx.project.title}?`,
+  ];
+
+  for (const preferred of candidates) {
+    const correctLabel = preferred.labels.find((l) => l.toLowerCase() === topic.toLowerCase()) || preferred.labels[0];
+    const distractorDetails = groundedDetails.filter((d) => d !== preferred.detail && !d.toLowerCase().includes(correctLabel.toLowerCase()));
+    if (distractorDetails.length < 3) continue;
+    const correctText = truncate(preferred.detail, 170);
+    const sorted = [...distractorDetails].sort((a, b) => Math.abs(a.length - correctText.length) - Math.abs(b.length - correctText.length));
+    const selectedDistractors = sorted.slice(0, 3).map((d) => truncate(d, 170));
+    for (const template of seededShuffle(templates, `${seed}:tpl`)) {
+      const stem = template(correctLabel);
+      if (isDuplicateQuestion(stem, history)) continue;
+      const shuffled = mcqFromFacts(stem, correctText, selectedDistractors, `${seed}:grounded-mcq`);
+      return {
+        question_text: stem,
+        options: shuffled.options,
+        correct_option: shuffled.correct_option,
+        explanation: `The project documents explicitly connect ${correctLabel} to: "${truncate(preferred.detail, 160)}". The other options describe different parts of the project rather than ${correctLabel}.`,
+        learning_objective: ctx.blueprint?.learning_objective || `Connect ${correctLabel} to the documented implementation of ${ctx.project.title}`,
+        source_type: preferred.detail.includes('%') || /\d+x|\d+ms|\d+%/.test(preferred.detail) ? 'resume_claim' : 'implementation_detail',
+        evidence_status: 'resume_only',
+        expected_points: [truncate(preferred.detail, 160)],
+        required_concepts: [correctLabel, ...preferred.labels.filter((l) => l !== correctLabel).slice(0, 2)],
+      };
+    }
+  }
+  return null;
+}
+
+function uniqueStrings(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const value = normalizeWhitespace(raw || '');
+    if (value.length < 2) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+function uniqueNumbers(values: number[]): number[] {
+  return Array.from(new Set(values.filter((v) => Number.isFinite(v) && v >= 0)));
 }
 
 /**
@@ -425,7 +591,6 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
   const facts = gatherFacts(project);
   const seed = ctx.seed || `${project.id}:${ctx.questionIndex}:${ctx.targetTopic || ''}`;
   const mode = ctx.mode || 'adaptive';
-  const config = ctx.modeConfig || getModeConfig(mode);
   let type = chooseQuestionType(ctx);
   const format = chooseResponseFormat(type, ctx);
   const prefix = followUpPrefix(ctx);
@@ -444,19 +609,50 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
   let expectedPoints: string[] = [];
   let requiredConcepts: string[] = [];
   let learningObjective = '';
-  let sourceReference = `${project.title} â€” ${topic}`;
+  let sourceReference = `${project.title} — ${topic}`;
   let sourceType: SourceType = 'implementation_detail';
   let evidenceStatus: EvidenceStatus = 'resume_only';
   let rubric: QuestionRubric = fallbackRubric([], [], []);
 
-  // Numerical questions require an actual number from the project's claims.
+  // MCQ-first blueprint: use grounded MCQ (including numerical MCQ) whenever planned.
+  if (format === 'multiple_choice') {
+    const grounded = buildGroundedMcq(ctx, facts, seed, topic, prefix, difficulty);
+    if (grounded) {
+      return {
+        question_text: grounded.question_text,
+        options: grounded.options,
+        correct_option: grounded.correct_option,
+        response_format: 'multiple_choice',
+        explanation: grounded.explanation,
+        topic: grounded.required_concepts[0] || topic,
+        difficulty,
+        question_type: 'multiple_choice',
+        source_reference: `${project.title} — ${topic}`,
+        source_type: grounded.source_type,
+        evidence_status: grounded.evidence_status,
+        evidence_excerpt: chooseExcerpt(project, grounded.expected_points[0] || project.description),
+        learning_objective: grounded.learning_objective,
+        rubric: fallbackRubric(grounded.expected_points, grounded.required_concepts, ['Choosing a detail associated with a different concept', 'Assuming an unstated metric or technology']),
+        generation_source: 'deterministic_fallback',
+        mode,
+        phase: ctx.phase ?? null,
+        parent_question_id: ctx.parentQuestionId || null,
+        follow_up_depth: ctx.followUpDepth || 0,
+        is_remediation: Boolean(ctx.blueprint?.remediation_for),
+        concept_id: ctx.blueprint?.concept_id,
+        blueprint_objective: ctx.blueprint?.learning_objective,
+      };
+    }
+  }
+
+  // Typed numerical questions require an actual number from the project's claims.
   if (type === 'numerical') {
     const target = claim ? numericTarget(claim) : null;
     if (target) {
       questionText = `${prefix}${target.question}`.trim();
       responseFormat = 'numerical';
       explanation = target.hint;
-      expectedPoints = [`Expected value â‰ˆ ${target.expected}${target.unit ? ' ' + target.unit : ''}`, `Derived from the stated claim "${claim}"`];
+      expectedPoints = [`Expected value ≈ ${target.expected}${target.unit ? ' ' + target.unit : ''}`, `Derived from the stated claim "${claim}"`];
       requiredConcepts = [claim, 'Scaling arithmetic'];
       rubric = fallbackRubric(expectedPoints, requiredConcepts, ['Ignoring the scaling multiplier', 'Misreading the original claim'], {
         expected: target.expected,
@@ -466,7 +662,7 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
       });
       learningObjective = 'Apply quantitative reasoning to a claim stated on your resume';
       sourceType = 'resume_claim';
-      sourceReference = `${project.title} â€” Quantitative claim: ${truncate(claim, 80)}`;
+      sourceReference = `${project.title} — Quantitative claim: ${truncate(claim, 80)}`;
       evidenceStatus = statusForClaim(project, claim);
     } else {
       type = 'claim_verification';
@@ -478,9 +674,20 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
     switch (type) {
       case 'multiple_choice': {
         const answer = claim || detail || tech || concept || project.title;
-        const questionTextRaw = claim
-          ? `Which statement is a claim actually made about "${project.title}" in the resume or supporting documents?`
-          : `Which of the following is actually part of the documented implementation of "${project.title}"?`;
+        const stems = claim
+          ? [
+              `Which statement is a claim actually made about "${project.title}" in the resume or supporting documents?`,
+              `Which quantitative outcome is explicitly stated for ${topic} in "${project.title}"?`,
+              `Which documented claim about ${topic} is supported by the resume for "${project.title}"?`,
+              `From the "${project.title}" resume, which statement about ${topic} is accurate?`,
+            ]
+          : [
+              `Which of the following is actually part of the documented implementation of "${project.title}"?`,
+              `Which implementation detail is tied to ${topic} in "${project.title}"?`,
+              `Which statement about ${topic} matches the documented architecture of "${project.title}"?`,
+              `For "${project.title}", which component or decision is grounded in the project documents for ${topic}?`,
+            ];
+        const questionTextRaw = pick(stems, `${seed}:mcq-stem`, stems[0]);
         const wrongOne = `The project explicitly rejects ${tech || 'its core stack'} and does not use it anywhere.`;
         const wrongTwo = `The project only produces static documentation and has no runtime implementation.`;
         const wrongThree = `No measurable outcome or implementation detail is described for this project.`;
@@ -499,7 +706,7 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
         break;
       }
       case 'debugging': {
-        questionText = `${prefix}A teammate reports that "${project.title}" behaves unexpectedly under production load (for example, rising latency or inconsistent results). Using the stated implementation${detail ? ` â€” "${truncate(detail, 140)}"` : ''} â€” walk me through your debugging steps: what would you inspect first, and which failure mode is most likely?`;
+        questionText = `${prefix}A teammate reports that "${project.title}" behaves unexpectedly under production load (for example, rising latency or inconsistent results). Using the stated implementation${detail ? ` — "${truncate(detail, 140)}"` : ''} — walk me through your debugging steps: what would you inspect first, and which failure mode is most likely?`;
         explanation = `A strong answer starts from the concrete implementation${tech ? ` (${tech})` : ''}, names observable signals (metrics, logs, traces), forms a hypothesis about the bottleneck, and states how it would validate or falsify it.`;
         expectedPoints = ['Identify a concrete component from the stated implementation', 'Name observable signals or metrics to check', 'Propose a likely failure mode and a way to verify it'];
         requiredConcepts = [...facts.techs.slice(0, 3), 'Root cause analysis', 'Observability'].filter(Boolean);
@@ -570,7 +777,7 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
       }
       case 'reverse_engineering': {
         const desc = facts.description || 'the documented implementation';
-        questionText = `${prefix}Given only this description â€” "${truncate(desc, 200)}" â€” how would you reverse-engineer the main components and data flow of "${project.title}"? What would you inspect first and how would you verify your understanding?`;
+        questionText = `${prefix}Given only this description — "${truncate(desc, 200)}" — how would you reverse-engineer the main components and data flow of "${project.title}"? What would you inspect first and how would you verify your understanding?`;
         explanation = 'A strong answer reconstructs components and data flow from the description, names concrete artifacts to inspect, and describes how to validate the reconstructed model.';
         expectedPoints = ['Identify the main components and data flow', 'Name concrete artifacts to inspect', 'Explain how to validate understanding'];
         requiredConcepts = [...facts.techs.slice(0, 3), 'Data flow', 'System decomposition'].filter(Boolean);
@@ -597,7 +804,7 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
         requiredConcepts = ['Measurement methodology', 'Baseline', 'Assumptions'].concat(facts.techs.slice(0, 2));
         learningObjective = 'Defend quantitative resume claims with evidence and assumptions';
         sourceType = 'resume_claim';
-        sourceReference = `${project.title} â€” Claim: ${truncate(target, 80)}`;
+        sourceReference = `${project.title} — Claim: ${truncate(target, 80)}`;
         evidenceStatus = claim ? statusForClaim(project, claim) : 'resume_only';
         break;
       }
@@ -616,6 +823,20 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
     }
   }
 
+  const finalRubric = expectedPoints.length > 0 || requiredConcepts.length > 0
+    ? fallbackRubric(
+        expectedPoints.length ? expectedPoints : rubric.expected_points,
+        requiredConcepts.length ? requiredConcepts : (rubric.required_concepts || []),
+        rubric.common_mistakes || [],
+        rubric.numeric || undefined
+      )
+    : rubric;
+
+  const gh = (project.project_metadata as unknown as { github_repo?: { full_name:string; branch:string; commit_sha:string }; github_evidence?: Array<{ id?:string; path:string; excerpt:string }> }) || {};
+  const matchedEvidence = (gh.github_evidence || []).filter((e) => {
+    const hay = (e.path + ' ' + e.excerpt).toLowerCase();
+    return hay.includes(topic.toLowerCase().slice(0, Math.min(24, topic.length))) || (claim && hay.includes(String(claim).toLowerCase().slice(0,20)));
+  }).slice(0,3);
   return {
     question_text: normalizeWhitespace(questionText),
     options,
@@ -629,13 +850,20 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
     source_type: sourceType,
     evidence_status: evidenceStatus,
     evidence_excerpt: chooseExcerpt(project, claim || detail || project.description),
+    evidence_ids: matchedEvidence.map((e)=>e.id).filter(Boolean) as string[],
+    repo_full_name: gh.github_repo?.full_name,
+    repo_branch: gh.github_repo?.branch,
+    repo_commit_sha: gh.github_repo?.commit_sha,
     learning_objective: learningObjective || `Strengthen ${topic} at Level ${difficulty} (${LEVEL_NAMES[difficulty]})`,
-    rubric,
+    rubric: finalRubric,
     generation_source: 'deterministic_fallback',
     mode,
     phase: ctx.phase ?? null,
     parent_question_id: ctx.parentQuestionId || null,
     follow_up_depth: ctx.followUpDepth || 0,
+    is_remediation: Boolean(ctx.blueprint?.remediation_for),
+    concept_id: ctx.blueprint?.concept_id,
+    blueprint_objective: ctx.blueprint?.learning_objective,
   };
 }
 
@@ -667,10 +895,10 @@ function buildLLMSystemPrompt(ctx: GenerateQuestionContext, requiredType: Questi
   const config = ctx.modeConfig || getModeConfig(mode);
   const level = Math.max(1, Math.min(5, ctx.targetDifficulty || 1));
   const questionType = normalizeQuestionType(requiredType);
-  const followUpInstruction =
-    ctx.previousAttempt && (ctx.followUpDepth || 0) > 0
-      ? `This is FOLLOW-UP #${ctx.followUpDepth} to the previous question. It MUST react to the candidate's actual answer below: quote or paraphrase what they wrote and probe the missing concept or push one level deeper.`
-      : 'This is a fresh question for the current target topic.';
+  const missingConcepts = ctx.previousAttempt?.evaluation.missing_concepts?.join(', ') || ctx.previousAttempt?.evaluation.concept_to_revise || 'the gap in the previous answer';
+  const followUpInstruction = ctx.previousAttempt
+    ? `This is FOLLOW-UP #${Math.max(1, ctx.followUpDepth || 1)} reacting directly to the candidate's previous answer. Start or frame the question using the specific missing concept(s): "${missingConcepts}". Explicitly reference the candidate's answer, and ask a targeted easier question to repair that gap without repeating the previous question.`
+    : 'This is a fresh question for the current target topic.';
 
   return `You are a Senior Staff Engineer conducting a realistic technical interview on the SH!T platform.
 Generate exactly ONE interview question for the candidate's project and return a single JSON object.
@@ -687,7 +915,7 @@ ${ctx.phase ? `INTERVIEW PHASE: ${ctx.phase}` : ''}
 
 ADAPTIVE TARGET:
 - Question number: ${ctx.questionIndex + 1} of ${ctx.totalQuestions}
-- Difficulty level: ${level}/5 (${LEVEL_NAMES[level]} â€” ${levelFocus(level)})
+- Difficulty level: ${level}/5 (${LEVEL_NAMES[level]} — ${levelFocus(level)})
 - Target topic: ${ctx.targetTopic || 'choose from project topics'}
 - Required question_type: ${questionType}
 - Required response_format: ${requiredFormat}
@@ -796,9 +1024,9 @@ function groundGeneratedQuestion(
   }
 
   // Source reference should refer to actual project content; otherwise downgrade to inferred.
-  let sourceReference = draft.source_reference || `${project.title} â€” ${draft.topic}`;
+  let sourceReference = draft.source_reference || `${project.title} — ${draft.topic}`;
   if (coverageScore(sourceReference, corpus) < 0.45) {
-    sourceReference = `${project.title} â€” ${draft.topic}`;
+    sourceReference = `${project.title} — ${draft.topic}`;
     evidenceStatus = 'inferred';
   }
 
@@ -876,8 +1104,65 @@ function groundGeneratedQuestion(
     phase: ctx.phase ?? null,
     parent_question_id: ctx.parentQuestionId || null,
     follow_up_depth: ctx.followUpDepth || 0,
+    is_remediation: Boolean(ctx.blueprint?.remediation_for),
+    concept_id: ctx.blueprint?.concept_id,
+    blueprint_objective: ctx.blueprint?.learning_objective,
   };
-  return { ok: true, question };
+  return validateQuestionDraft(question, ctx, history);
+}
+
+/**
+ * Stage E: deterministic question validation. Invalid questions never reach the learner;
+ * callers fall back to the grounded deterministic generator instead of LLM re-validation.
+ */
+export function validateQuestionDraft(
+  draft: QuestionDraft,
+  ctx: GenerateQuestionContext,
+  history: string[] = []
+): { ok: boolean; question?: QuestionDraft; reason?: string } {
+  const seen = history.length > 0 ? history : (ctx.history || []);
+  if (draft.question_text.length < 12 || draft.question_text.length > 700) return { ok: false, reason: 'invalid question length' };
+  if (isDuplicateQuestion(draft.question_text, seen)) return { ok: false, reason: 'duplicate question' };
+
+  // Reject vague brainstorming prompts and unsupported trivia.
+  if (/\b(brainstorm|discuss at length|write an essay|tell me everything you know|what do you think about the future)\b/i.test(draft.question_text)) {
+    return { ok: false, reason: 'vague brainstorming prompt' };
+  }
+  if (ctx.blueprint && ctx.blueprint.response_format !== draft.response_format) {
+    return { ok: false, reason: 'format misaligned with blueprint' };
+  }
+  if (draft.response_format === 'multiple_choice') {
+    const options = draft.options || [];
+    if (options.length !== 4) return { ok: false, reason: 'MCQ requires four options' };
+    if (!draft.correct_option || !['A', 'B', 'C', 'D'].includes(draft.correct_option)) return { ok: false, reason: 'missing answer key' };
+    const normalized = options.map((o) => normalizeWhitespace(o).toLowerCase());
+    if (new Set(normalized).size !== 4) return { ok: false, reason: 'duplicate options' };
+    if (normalized.some((o) => /all of the above|none of the above|both a and b/i.test(o))) return { ok: false, reason: 'ambiguous option' };
+    // Reject answer-length clues.
+    const lengths = options.map((o) => o.trim().length);
+    if (Math.max(...lengths) > Math.max(16, Math.min(...lengths) * 2.5)) return { ok: false, reason: 'option length clue' };
+    // Reject overlapping / repeated wording between distractors.
+    for (let i = 0; i < normalized.length; i++) {
+      for (let j = i + 1; j < normalized.length; j++) {
+        const a = new Set(normalized[i].split(/\W+/).filter((w) => w.length > 3));
+        const b = new Set(normalized[j].split(/\W+/).filter((w) => w.length > 3));
+        if (a.size > 3 && b.size > 3) {
+          const overlap = [...a].filter((w) => b.has(w)).length / new Set([...a, ...b]).size;
+          if (overlap >= 0.75) return { ok: false, reason: 'repeated option wording' };
+        }
+      }
+    }
+    if (!draft.explanation || draft.explanation.length < 12) return { ok: false, reason: 'missing explanation' };
+  }
+  if (draft.response_format === 'open_text') {
+    // Typed answers stay short and specific; essays are not required.
+    if (/\b(write an essay|in detail|comprehensive essay|several paragraphs)\b/i.test(draft.question_text)) {
+      return { ok: false, reason: 'essay-length prompt' };
+    }
+    const expectedPoints = draft.rubric?.expected_points || [];
+    if (expectedPoints.length < 2) return { ok: false, reason: 'missing grading criteria' };
+  }
+  return { ok: true, question: draft };
 }
 
 /**
@@ -892,6 +1177,26 @@ function selectGenerationTask(format: QuestionResponseFormat, type: QuestionType
   if (type === 'architecture' || type === 'what_if' || type === 'compare_defend' || type === 'reverse_engineering' || type === 'cross_questioning' || type === 'business_case') return 'question_generation_analytical';
   return 'question_generation_open_ended';
 }
+function buildDedupFallbackQuestion(ctx: GenerateQuestionContext, seed: string): QuestionDraft {
+  const history = ctx.history || [];
+  let draft = buildFallbackQuestion(ctx);
+  if (!isDuplicateQuestion(draft.question_text, history)) return draft;
+  const recentAttempts = [...(ctx.recentAttempts || []), { question_type: draft.question_type } as AnswerAttempt];
+  for (let i = 1; i <= 12; i++) {
+    const alt = buildFallbackQuestion({
+      ...ctx,
+      seed: `${seed}:dedup:${i}`,
+      recentAttempts,
+    });
+    if (!isDuplicateQuestion(alt.question_text, history)) return alt;
+    if (similarity(alt.question_text, draft.question_text) < similarity(draft.question_text, history[history.length - 1] || '')) {
+      draft = alt;
+    }
+    recentAttempts.push({ question_type: alt.question_type } as AnswerAttempt);
+  }
+  return draft;
+}
+
 export async function generateQuestion(ctx: GenerateQuestionContext): Promise<QuestionDraft> {
   const mode = ctx.mode || 'adaptive';
   const config = ctx.modeConfig || getModeConfig(mode);
@@ -904,27 +1209,7 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
 
   if (!isAIFeatureAvailable()) {
     // Zero-cost/no-free-model mode: degrade gracefully with deterministic grounded questions.
-    const history = normalizedCtx.history || [];
-    let draft = buildFallbackQuestion(normalizedCtx);
-    if (isDuplicateQuestion(draft.question_text, history)) {
-      const recentAttempts = [...(normalizedCtx.recentAttempts || []), { question_type: draft.question_type } as AnswerAttempt];
-      for (let i = 1; i <= 8; i++) {
-        const alt = buildFallbackQuestion({
-          ...normalizedCtx,
-          seed: `${seed}:dedup:${i}`,
-          recentAttempts,
-        });
-        if (!isDuplicateQuestion(alt.question_text, history)) {
-          draft = alt;
-          break;
-        }
-        if (similarity(alt.question_text, draft.question_text) < similarity(draft.question_text, history[history.length - 1] || '')) {
-          draft = alt;
-        }
-        recentAttempts.push({ question_type: alt.question_type } as AnswerAttempt);
-      }
-    }
-    return draft;
+    return buildDedupFallbackQuestion(normalizedCtx, seed);
   }
 
   const history = normalizedCtx.history || [];
@@ -950,11 +1235,13 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
         ],
         schema: generatedQuestionSchema,
         attempts: 1,
+        cacheKey: normalizedCtx.cacheKey,
+        cacheTtlMs: 120_000,
         options: {
           temperature: attempt === 0 ? 0.45 : 0.6,
-          maxTokens: 1400,
-          timeoutMs: 18000,
-          retries: 1,
+          maxTokens: 1000,
+          timeoutMs: 12000,
+          retries: 0,
         },
       });
 
@@ -998,7 +1285,7 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
   }
 
   // Deterministic fallback is always labeled as such; it never pretends to be AI output.
-  return buildFallbackQuestion(normalizedCtx);
+  return buildDedupFallbackQuestion(normalizedCtx, seed);
 }
 
 /** Resolve phase + fallback config for a given session position. */
@@ -1032,6 +1319,61 @@ export function draftToQuestion(
 /** Exposed for tests: deterministic shuffled MCQ helper. */
 export function shuffleDeterministic<T>(items: T[], seed: string): T[] {
   return seededShuffle(items, seed);
+}
+
+export interface BatchGenerationOptions {
+  /** Bounded parallelism; 3 keeps free-tier rate limits safe while cutting wall latency. */
+  concurrency?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Bounded-parallel batch generation with a single validation pass per question,
+ * progressive duplicate history, cancellation and deterministic fallback.
+ * Replaces the old strictly sequential 10-call loop.
+ */
+export async function generateQuestionBatch(
+  contexts: GenerateQuestionContext[],
+  options: BatchGenerationOptions = {}
+): Promise<QuestionDraft[]> {
+  const concurrency = Math.max(1, Math.min(4, options.concurrency || 3));
+  const drafts: QuestionDraft[] = new Array(contexts.length);
+  const history = [...(contexts[0]?.history || [])];
+
+  for (let start = 0; start < contexts.length; start += concurrency) {
+    if (options.signal?.aborted) {
+      // Cancelled: fill remaining slots instantly with deterministic grounded questions.
+      for (let i = start; i < contexts.length; i++) drafts[i] = buildFallbackQuestion(contexts[i]);
+      break;
+    }
+    const wave = contexts.slice(start, start + concurrency);
+    const results = await Promise.allSettled(
+      wave.map((ctx) => generateQuestion({
+        ...ctx,
+        history: [...history],
+        abortSignal: options.signal,
+      }))
+    );
+    results.forEach((res, offset) => {
+      const index = start + offset;
+      const base = res.status === 'fulfilled' ? res.value : buildFallbackQuestion({ ...contexts[index], history: [...history] });
+      let draft = base;
+      let validated = validateQuestionDraft(draft, contexts[index], history);
+      for (let retry = 1; retry <= 3 && !validated.ok && validated.reason === 'duplicate question'; retry++) {
+        draft = buildFallbackQuestion({
+          ...contexts[index],
+          history: [...history],
+          seed: `${contexts[index].seed}:dedup:${retry}`,
+        });
+        validated = validateQuestionDraft(draft, contexts[index], history);
+      }
+      drafts[index] = validated.ok && validated.question
+        ? validated.question
+        : buildFallbackQuestion({ ...contexts[index], history: [...history], seed: `${contexts[index].seed}:final` });
+      history.push(drafts[index].question_text);
+    });
+  }
+  return drafts;
 }
 
 
