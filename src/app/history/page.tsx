@@ -1,38 +1,20 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, FileText, X, ChevronDown } from 'lucide-react';
+import { ChevronDown, FileText, RefreshCw, X } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import DifficultyBadge from '@/components/DifficultyBadge';
+import { Alert, Badge, Button, Card, CardHeader, EmptyState, Modal, PageHeader, Skeleton } from '@/components/ui';
 import type { HistoryPage, MockInterviewReport, Project, SessionSummary } from '@/types';
 
 async function fetchHistoryPage(nextCursor?: string | null, projectId?: string) {
   const params = new URLSearchParams({ limit: '20' });
   if (nextCursor) params.set('cursor', nextCursor);
   if (projectId) params.set('projectId', projectId);
-  const res = await fetch(`/api/history?${params.toString()}`);
+  const res = await fetch(`/api/history?${params.toString()}`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Could not load history');
   return (await res.json()) as HistoryPage;
-}
-
-async function fetchHistoryData(projectId: string) {
-  const [page, projRes] = await Promise.all([fetchHistoryPage(null, projectId), fetch('/api/projects')]);
-  let list: Project[] = [];
-  let allSessions: SessionSummary[] = [];
-  if (projRes.ok) {
-    const data = (await projRes.json()) as { projects?: Project[] };
-    list = data.projects || [];
-    for (const p of list) {
-      const detail = await fetch(`/api/projects/${p.id}`);
-      if (detail.ok) {
-        const d = (await detail.json()) as { sessions?: SessionSummary[] };
-        allSessions.push(...(d.sessions || []));
-      }
-    }
-    allSessions = allSessions.sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
-  }
-  return { page, list, allSessions };
 }
 
 export default function HistoryPage() {
@@ -46,38 +28,64 @@ export default function HistoryPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [activeReport, setActiveReport] = useState<{ title: string; report: MockInterviewReport } | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
 
-  async function applyHistoryData(projectId: string) {
+  const load = useCallback(async (projectId: string, signal?: AbortSignal) => {
     try {
-      const { page, list, allSessions } = await fetchHistoryData(projectId);
+      // Single combined projects+sessions read plus the first page of attempts.
+      const [pageRes, projRes] = await Promise.all([
+        fetch(`/api/history?limit=20${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, { cache: 'no-store', signal }),
+        fetch('/api/projects?includeSessions=1', { cache: 'no-store', signal }),
+      ]);
+      if (!pageRes.ok || !projRes.ok) throw new Error('Could not load history');
+      const [page, projectsData] = await Promise.all([
+        pageRes.json() as Promise<HistoryPage>,
+        projRes.json() as Promise<{ projects?: Project[]; sessions?: SessionSummary[] }>,
+      ]);
+      if (signal?.aborted) return;
       setAttempts(page.items);
       setCursor(page.next_cursor);
       setTotal(page.total);
-      setProjects(list);
-      setSessions(allSessions);
-    } catch (err: unknown) {
+      setProjects(projectsData.projects || []);
+      setSessions(projectsData.sessions || []);
+      setError('');
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'Could not load history');
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    async function initialLoad() {
-      try {
-        const { page, list, allSessions } = await fetchHistoryData('');
+    const controller = new AbortController();
+    let cancelled = false;
+    Promise.all([
+      fetch('/api/history?limit=20', { cache: 'no-store', signal: controller.signal }).then((r) => {
+        if (!r.ok) throw new Error('Could not load history');
+        return r.json() as Promise<HistoryPage>;
+      }),
+      fetch('/api/projects?includeSessions=1', { cache: 'no-store', signal: controller.signal }).then((r) => {
+        if (!r.ok) throw new Error('Could not load projects');
+        return r.json() as Promise<{ projects?: Project[]; sessions?: SessionSummary[] }>;
+      }),
+    ])
+      .then(([page, projectsData]) => {
+        if (cancelled) return;
         setAttempts(page.items);
         setCursor(page.next_cursor);
         setTotal(page.total);
-        setProjects(list);
-        setSessions(allSessions);
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Could not load history');
-      } finally {
-        setLoading(false);
-      }
-    }
-    void initialLoad();
+        setProjects(projectsData.projects || []);
+        setSessions(projectsData.sessions || []);
+        setError('');
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && (err as Error)?.name !== 'AbortError') {
+          setError(err instanceof Error ? err.message : 'Could not load history');
+        }
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; controller.abort(); };
   }, []);
 
   async function loadMore() {
@@ -88,7 +96,7 @@ export default function HistoryPage() {
       setAttempts((prev) => [...prev, ...page.items]);
       setCursor(page.next_cursor);
       setTotal(page.total);
-    } catch (err: unknown) {
+    } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load more history');
     } finally {
       setLoadingMore(false);
@@ -96,111 +104,171 @@ export default function HistoryPage() {
   }
 
   async function openReport(session: SessionSummary) {
-    const res = await fetch(`/api/sessions/${session.id}/report`);
-    if (!res.ok) return;
-    const data = (await res.json()) as { session?: SessionSummary; report?: MockInterviewReport | null };
-    if (data.report) setActiveReport({ title: `${session.project_title} · ${session.mode.replaceAll('_', ' ')}`, report: data.report });
+    setReportLoading(true);
+    try {
+      const res = await fetch(`/api/sessions/${session.id}/report`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { report?: MockInterviewReport | null };
+      if (data.report) setActiveReport({ title: `${session.project_title} · ${session.mode.replaceAll('_', ' ')}`, report: data.report });
+    } finally {
+      setReportLoading(false);
+    }
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex flex-col text-neutral-900">
+    <div className="min-h-screen flex flex-col bg-canvas text-ink">
       <Navbar />
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-        <Link href="/dashboard" className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600 hover:text-neutral-900 mb-6">
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Dashboard
-        </Link>
-        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Interview History</h1>
-        <p className="mt-1 text-sm text-neutral-600">All previous attempts, sessions and mock interview reports from your persisted workspace.</p>
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+        <PageHeader
+          backHref="/dashboard"
+          title="Interview History"
+          description="All previous attempts, sessions and mock interview reports from your persisted workspace."
+        />
 
-        {error && <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</div>}
+        {error && (
+          <Alert tone="danger" title="History unavailable" action={<Button size="sm" variant="outline" onClick={() => void load(selectedProject)}><RefreshCw className="h-3.5 w-3.5" /> Try again</Button>}>
+            {error}
+          </Alert>
+        )}
 
-        <section className="mt-8 rounded-2xl border border-neutral-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Practice Sessions ({sessions.length})</h2>
-            {activeReport && (
-              <button onClick={() => setActiveReport(null)} className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-600 hover:text-neutral-900">
-                <X className="h-3.5 w-3.5" /> Close report
-              </button>
+        {loading ? (
+          <div className="space-y-6" role="status" aria-label="Loading history">
+            <Skeleton className="h-56 rounded-2xl" />
+            <Skeleton className="h-64 rounded-2xl" />
+          </div>
+        ) : (
+          <>
+            <Card padded={false}>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+                <h2 className="text-sm font-semibold text-ink">Practice Sessions ({sessions.length})</h2>
+                {reportLoading && <span className="text-xs text-ink-muted">Loading report…</span>}
+              </div>
+              <div className="p-5">
+                {sessions.length === 0 ? (
+                  <EmptyState icon={FileText} title="No sessions yet" description="Complete a practice module to see session summaries here." />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border text-ink-muted">
+                          <th className="py-2 pr-3 font-semibold">Started</th>
+                          <th className="py-2 pr-3 font-semibold">Project</th>
+                          <th className="py-2 pr-3 font-semibold">Mode</th>
+                          <th className="py-2 pr-3 font-semibold">Status</th>
+                          <th className="py-2 pr-3 font-semibold">Correct</th>
+                          <th className="py-2 pr-3 font-semibold">Avg score</th>
+                          <th className="py-2 font-semibold">Report</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {sessions.map((s) => (
+                          <tr key={s.id} className="hover:bg-surface-subtle">
+                            <td className="py-2.5 pr-3 whitespace-nowrap text-ink-secondary">{new Date(s.started_at).toLocaleDateString()}</td>
+                            <td className="py-2.5 pr-3 font-medium text-ink">{s.project_title}</td>
+                            <td className="py-2.5 pr-3 text-ink-secondary">{s.mode.replaceAll('_', ' ')}</td>
+                            <td className="py-2.5 pr-3"><Badge tone={s.status === 'completed' ? 'success' : 'neutral'}>{s.status}</Badge></td>
+                            <td className="py-2.5 pr-3 tabular-nums text-ink">{s.correct_answers}/{s.questions_attempted}</td>
+                            <td className="py-2.5 pr-3 tabular-nums text-ink">{s.average_score}/100</td>
+                            <td className="py-2.5">
+                              {s.report || s.status === 'completed' ? (
+                                <button type="button" onClick={() => void openReport(s)} className="inline-flex items-center gap-1 font-semibold text-accent ui-transition hover:text-accent-hover">
+                                  <FileText className="h-3.5 w-3.5" /> View
+                                </button>
+                              ) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </Card>
+
+            <Card padded={false}>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+                <h2 className="text-sm font-semibold text-ink">Answer Attempts ({total})</h2>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="history-project" className="text-xs font-medium text-ink-muted">Project:</label>
+                  <div className="relative">
+                    <select
+                      id="history-project"
+                      value={selectedProject}
+                      onChange={(e) => { const v = e.target.value; setSelectedProject(v); setLoading(true); setError(''); void load(v); }}
+                      className="appearance-none rounded-lg border border-border-bright bg-surface-1 py-1.5 pl-3 pr-8 text-xs font-medium text-ink ui-transition hover:border-ink-muted focus:border-accent focus:outline-none"
+                    >
+                      <option value="">All projects</option>
+                      {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-2 h-3.5 w-3.5 text-ink-muted" />
+                  </div>
+                </div>
+              </div>
+              <div className="p-5">
+                {attempts.length === 0 ? (
+                  <EmptyState
+                    title="No attempts recorded yet"
+                    description="Answer a few questions to start building your history."
+                    action={<Link href="/dashboard" className="text-xs font-semibold text-accent ui-transition hover:text-accent-hover">Start practicing →</Link>}
+                  />
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      {attempts.map((a) => (
+                        <div key={a.id} className="rounded-xl border border-border bg-surface-1 p-3.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <DifficultyBadge level={a.difficulty} showLabel={false} />
+                              <span className="font-semibold text-ink">{a.topic}</span>
+                              <span className="text-ink-muted">· {a.project_title}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Badge tone={a.is_correct ? 'success' : 'danger'}>{a.score}/100 · {a.verdict}</Badge>
+                              <span className="text-ink-muted">{new Date(a.answered_at).toLocaleString()}</span>
+                            </div>
+                          </div>
+                          <p className="mt-1.5 text-ink-secondary">{a.question_preview || `${a.question_type} question`}</p>
+                          <p className="mt-1 text-[11px] text-ink-muted">
+                            {(a.mode || 'adaptive').replaceAll('_', ' ')} · {a.question_type.replaceAll('_', ' ')} · {Math.round(a.time_spent_ms / 1000)}s{confidenceText(a.confidence)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                    {cursor && (
+                      <div className="mt-4 text-center">
+                        <Button variant="outline" size="sm" loading={loadingMore} onClick={() => void loadMore()}>Load more</Button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </Card>
+          </>
+        )}
+      </main>
+
+      <Modal
+        open={Boolean(activeReport)}
+        onClose={() => setActiveReport(null)}
+        title={activeReport?.title || 'Session report'}
+        description={activeReport ? `Readiness: ${activeReport.report.readiness.replaceAll('_', ' ')} · Score ${activeReport.report.overall_score}/100` : undefined}
+        footer={<Button variant="outline" onClick={() => setActiveReport(null)}><X className="h-4 w-4" /> Close</Button>}
+      >
+        {activeReport && (
+          <div className="space-y-3 text-sm text-ink-secondary">
+            <p>{activeReport.report.summary}</p>
+            {activeReport.report.strengths?.length > 0 && (
+              <CardHeader title="Strengths" subtitle={activeReport.report.strengths.join('; ')} />
+            )}
+            {activeReport.report.gaps?.length > 0 && (
+              <CardHeader title="Gaps" subtitle={activeReport.report.gaps.join('; ')} />
+            )}
+            {activeReport.report.action_plan?.length > 0 && (
+              <CardHeader title="Action plan" subtitle={activeReport.report.action_plan.join('; ')} />
             )}
           </div>
-          {activeReport && (
-            <div className="mb-5 rounded-xl border border-violet-200 bg-violet-50/50 p-4 text-sm">
-              <p className="font-bold">{activeReport.title}</p>
-              <p className="mt-1">Readiness: <b>{activeReport.report.readiness.replaceAll('_', ' ')}</b> · Score {activeReport.report.overall_score}/100</p>
-              <p className="mt-1 text-neutral-700">{activeReport.report.summary}</p>
-              {activeReport.report.strengths?.length > 0 && <p className="mt-2 text-xs">Strengths: {activeReport.report.strengths.join('; ')}</p>}
-              {activeReport.report.gaps?.length > 0 && <p className="mt-1 text-xs">Gaps: {activeReport.report.gaps.join('; ')}</p>}
-              {activeReport.report.action_plan?.length > 0 && <p className="mt-1 text-xs">Action plan: {activeReport.report.action_plan.join('; ')}</p>}
-            </div>
-          )}
-          {sessions.length === 0 ? <p className="text-sm text-neutral-500">No sessions yet.</p> : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead><tr className="border-b text-neutral-500"><th className="py-2">Started</th><th>Project</th><th>Mode</th><th>Status</th><th>Correct</th><th>Avg score</th><th>Report</th></tr></thead>
-                <tbody>
-                  {sessions.map((s) => (
-                    <tr key={s.id} className="border-b border-neutral-100">
-                      <td className="py-2.5 whitespace-nowrap">{new Date(s.started_at).toLocaleDateString()}</td>
-                      <td className="font-medium">{s.project_title}</td>
-                      <td>{s.mode.replaceAll('_', ' ')}</td>
-                      <td>{s.status}</td>
-                      <td>{s.correct_answers}/{s.questions_attempted}</td>
-                      <td>{s.average_score}/100</td>
-                      <td>{s.report || s.status === 'completed' ? <button onClick={() => void openReport(s)} className="inline-flex items-center gap-1 text-violet-700 hover:underline font-semibold"><FileText className="h-3.5 w-3.5" /> View</button> : '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <section className="mt-6 rounded-2xl border border-neutral-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Answer Attempts ({total})</h2>
-            <div className="flex items-center gap-2">
-              <label htmlFor="history-project" className="text-xs text-neutral-600">Project:</label>
-              <div className="relative">
-                <select id="history-project" value={selectedProject} onChange={(e) => { const v = e.target.value; setSelectedProject(v); setLoading(true); setError(''); void applyHistoryData(v); }}
-                  className="appearance-none rounded-lg border border-neutral-200 bg-white py-1.5 pl-3 pr-8 text-xs font-medium">
-                  <option value="">All projects</option>
-                  {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 top-2 h-3.5 w-3.5 text-neutral-500" />
-              </div>
-            </div>
-          </div>
-
-          {loading ? <div className="h-40 animate-pulse rounded-xl bg-neutral-100" /> : attempts.length === 0 ? (
-            <p className="text-sm text-neutral-500">No attempts recorded yet. <Link href="/dashboard" className="text-violet-700 underline">Start practicing</Link>.</p>
-          ) : (
-            <>
-              <div className="space-y-2">
-                {attempts.map((a) => (
-                  <div key={a.id} className="rounded-xl border border-neutral-200 p-3.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2"><DifficultyBadge level={a.difficulty} showLabel={false} /><span className="font-semibold">{a.topic}</span><span className="text-neutral-500">· {a.project_title}</span></div>
-                      <div className="flex items-center gap-2">
-                        <span className={`rounded-full px-2 py-0.5 font-bold ${a.is_correct ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{a.score}/100 · {a.verdict}</span>
-                        <span className="text-neutral-500">{new Date(a.answered_at).toLocaleString()}</span>
-                      </div>
-                    </div>
-                    <p className="mt-1.5 text-neutral-700">{a.question_preview || `${a.question_type} question`}</p>
-                    <p className="mt-1 text-[11px] text-neutral-500">{(a.mode || 'adaptive').replaceAll('_', ' ')} · {a.question_type.replaceAll('_', ' ')} · {Math.round(a.time_spent_ms / 1000)}s{confidenceText(a.confidence)}</p>
-                  </div>
-                ))}
-              </div>
-              {cursor && (
-                <div className="mt-4 text-center">
-                  <button onClick={() => void loadMore()} disabled={loadingMore} className="rounded-xl border border-neutral-200 px-4 py-2 text-xs font-semibold hover:bg-neutral-50 disabled:opacity-60">
-                    {loadingMore ? 'Loading…' : 'Load more'}
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </main>
+        )}
+      </Modal>
     </div>
   );
 }

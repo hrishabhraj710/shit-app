@@ -116,19 +116,6 @@ export function speedBonusXp(params: { score: number; isCorrect: boolean; respon
   return 0;
 }
 
-function xpForAnswer(score: number, difficulty: number, isCorrect: boolean, isPartial: boolean, wasRemediation: boolean, responseFormat?: string, timeSpentMs?: number): number {
-  if (!isCorrect) {
-    // Reward genuine effort / partial credit and recovering from a gap, never random clicking.
-    return isPartial ? Math.round(score * 0.35) : wasRemediation ? 0 : 5;
-  }
-  // Base correct XP (kept deterministic). MCQ speed bonus adjusts effective reward: <=30s => +10, 30-60s => +5, >60s => +0.
-  const base = 30 + Math.round(score * 0.4);
-  const difficultyBonus = (difficulty - 1) * 12;
-  const recoveryBonus = wasRemediation ? 20 : 0;
-  const speed = speedBonusXp({ score, isCorrect, responseFormat, timeSpentMs });
-  return base + difficultyBonus + recoveryBonus + speed;
-}
-
 function updateStreak(current: number, best: number, isCorrect: boolean): { current: number; best: number } {
   if (isCorrect) {
     const next = current + 1;

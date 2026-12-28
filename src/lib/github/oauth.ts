@@ -63,11 +63,7 @@ export async function readAndClearOAuthState(req: NextRequest): Promise<{ ok: bo
   const state = req.nextUrl.searchParams.get('state') || '';
   const cookieState = req.cookies.get(STATE_COOKIE)?.value || '';
   const returnTo = req.cookies.get(RETURN_COOKIE)?.value || '/dashboard';
-  const clear = (res: NextResponse) => {
-    res.cookies.set(STATE_COOKIE, '', { path: '/', maxAge: 0 });
-    res.cookies.set(RETURN_COOKIE, '', { path: '/', maxAge: 0 });
-  };
-  // response clearing handled by caller; validate only
+  // Response cookie clearing is handled by the callback route via clearOAuthStateCookies.
   if (!state || !cookieState || state !== cookieState) return { ok: false, returnTo, error: 'Invalid OAuth state.' };
   const [body, sig] = state.split('.');
   if (!body || !sig) return { ok: false, returnTo, error: 'Invalid OAuth state.' };

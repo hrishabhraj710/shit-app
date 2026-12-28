@@ -1,11 +1,12 @@
 ﻿'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import Link from 'next/link';
+import React, { useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Sparkles, ArrowRight, Lock, Mail, User, AlertCircle, Loader2 } from 'lucide-react';
+import { ArrowRight, Lock, Mail, Sparkles, User } from 'lucide-react';
 import Navbar from '@/components/Navbar';
+import { Alert, Button, Card, Input, Skeleton } from '@/components/ui';
 import { getAuthErrorMessage, logAuthDiagnostic } from '@/lib/firebase/auth-errors';
+import { invalidateClientSession } from '@/lib/client-session';
 
 function isFirebaseConfigured(): boolean {
   return Boolean(
@@ -17,23 +18,11 @@ function isFirebaseConfigured(): boolean {
 
 function GoogleIcon() {
   return (
-    <svg className="h-4 w-4" viewBox="0 0 24 24">
-      <path
-        fill="#4285F4"
-        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-      />
+    <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
     </svg>
   );
 }
@@ -45,11 +34,31 @@ function safeNextPath(raw: string | null): string {
   return raw;
 }
 
+function Field({
+  id, label, Icon: Icon, ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { id: string; label: string; Icon: typeof Mail }) {
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-xs font-semibold text-ink-secondary">{label}</label>
+      <div className="relative">
+        <Icon className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-ink-muted" aria-hidden="true" />
+        <Input id={id} className="pl-10" {...props} />
+      </div>
+    </div>
+  );
+}
+
 function AuthContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = safeNextPath(searchParams.get('next'));
-  const [activeTab, setActiveTab] = useState<'login' | 'signup'>(() => (searchParams.get('tab') === 'signup' ? 'signup' : 'login'));
+  const tabParam = searchParams.get('tab') === 'signup' ? 'signup' : 'login';
+  const [tabOverride, setTabOverride] = useState<'login' | 'signup' | null>(null);
+  const activeTab = tabOverride ?? tabParam;
+  const setActiveTab = (tab: 'login' | 'signup') => {
+    setTabOverride(tab);
+    router.replace(`/login?tab=${tab}&next=${encodeURIComponent(nextPath)}`, { scroll: false });
+  };
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -57,37 +66,31 @@ function AuthContent() {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Google OAuth sign-in via Firebase
+
+
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
     setErrorMessage(null);
-
     try {
       if (!isFirebaseConfigured()) {
-        throw new Error(
-          'Firebase is not configured in environment variables. Please add NEXT_PUBLIC_FIREBASE_API_KEY and NEXT_PUBLIC_FIREBASE_PROJECT_ID to .env.local, or use the Demo Account below.'
-        );
+        throw new Error('Firebase is not configured in environment variables. Use email sign-in or the demo account.');
       }
-
-      // Load Firebase SDK on demand so it is not included in the initial/prefetched bundle.
+      // Load Firebase SDK on demand so it stays out of the initial bundle.
       const { signInWithGoogle } = await import('@/lib/firebase/client');
       const result = await signInWithGoogle();
       if (!result) return;
 
-      const { idToken } = result;
-
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'google', idToken }),
+        body: JSON.stringify({ mode: 'google', idToken: result.idToken }),
       });
-
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
         setErrorMessage(getAuthErrorMessage(data.code || data.error, 'google'));
         return;
       }
-
+      invalidateClientSession();
       router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
@@ -104,10 +107,9 @@ function AuthContent() {
     setErrorMessage(null);
 
     const endpoint = activeTab === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-    const payload =
-      activeTab === 'signup'
-        ? { mode: 'credentials' as const, email, password, name: fullName }
-        : { mode: 'credentials' as const, email, password };
+    const payload = activeTab === 'signup'
+      ? { mode: 'credentials' as const, email, password, name: fullName }
+      : { mode: 'credentials' as const, email, password };
 
     try {
       const res = await fetch(endpoint, {
@@ -115,14 +117,13 @@ function AuthContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-
       const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       if (!res.ok) {
         setErrorMessage(getAuthErrorMessage(data.code || data.error, activeTab === 'signup' ? 'signup' : 'login'));
         setIsLoading(false);
         return;
       }
-
+      invalidateClientSession();
       router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
@@ -140,11 +141,8 @@ function AuthContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: 'demo' }),
       });
-
-      if (!res.ok) {
-        throw new Error('Failed to start demo session');
-      }
-
+      if (!res.ok) throw new Error('Failed to start demo session');
+      invalidateClientSession();
       router.push(nextPath);
       router.refresh();
     } catch (err: unknown) {
@@ -153,185 +151,99 @@ function AuthContent() {
     }
   };
 
+  const busy = isLoading || isGoogleLoading;
+
   return (
-    <div className="w-full max-w-md rounded-3xl border border-neutral-200/80 bg-white p-8 shadow-xl backdrop-blur-md">
+    <Card className="w-full max-w-md p-7 sm:p-8 shadow-elevated">
       <div className="text-center mb-6">
-        <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-neutral-900 text-white font-black text-base shadow-sm mb-3">
+        <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-ink text-sm font-black text-white">
           SH!T
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-neutral-900">
+        <h1 className="text-2xl font-bold tracking-tight text-ink">
           {activeTab === 'login' ? 'Welcome Back' : 'Create Your Account'}
         </h1>
-        <p className="mt-1 text-xs text-neutral-600">
+        <p className="mt-1 text-sm text-ink-muted">
           {activeTab === 'login'
-            ? 'Sign in to access your projects and adaptive quiz history'
-            : 'Start transforming your resume into interactive practice'}
+            ? 'Sign in to access your projects and adaptive practice history.'
+            : 'Turn your resume into grounded, adaptive interview practice.'}
         </p>
       </div>
 
-      {/* Primary: Continue with Google Button */}
-      <button
-        type="button"
+      {errorMessage && (
+        <Alert tone="danger" title="Authentication failed" className="mb-5">{errorMessage}</Alert>
+      )}
+
+      <Button
+        variant="outline"
+        size="lg"
         onClick={handleGoogleSignIn}
-        disabled={isGoogleLoading || isLoading}
-        className="w-full flex items-center justify-center gap-3 rounded-2xl border border-neutral-300 bg-white py-3 px-4 text-xs font-bold text-neutral-800 shadow-2xs hover:bg-neutral-50 hover:border-neutral-400 transition-all disabled:opacity-50"
+        disabled={busy}
+        loading={isGoogleLoading}
+        className="w-full"
       >
-        {isGoogleLoading ? (
-          <Loader2 className="h-4 w-4 animate-spin text-neutral-600" />
-        ) : (
-          <GoogleIcon />
-        )}
-        <span>Continue with Google</span>
-      </button>
+        <GoogleIcon /> Continue with Google
+      </Button>
 
-      {/* Divider */}
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-neutral-200" />
-        </div>
-        <div className="relative flex justify-center text-xs">
-          <span className="bg-white px-2 text-neutral-400 uppercase tracking-wider text-[10px] font-semibold">
-            Or With Email
-          </span>
+      <div className="relative my-5">
+        <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-border" /></div>
+        <div className="relative flex justify-center text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <span className="bg-surface-1 px-3">Or with email</span>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex rounded-xl bg-neutral-100 p-1 mb-6">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('login');
-            setErrorMessage(null);
-          }}
-          className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all ${
-            activeTab === 'login'
-              ? 'bg-white text-neutral-900 shadow-2xs'
-              : 'text-neutral-600 hover:text-neutral-900'
-          }`}
-        >
-          Sign In
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('signup');
-            setErrorMessage(null);
-          }}
-          className={`w-1/2 rounded-lg py-2 text-xs font-semibold transition-all ${
-            activeTab === 'signup'
-              ? 'bg-white text-neutral-900 shadow-2xs'
-              : 'text-neutral-600 hover:text-neutral-900'
-          }`}
-        >
-          Sign Up
-        </button>
+      <div role="tablist" aria-label="Authentication mode" className="mb-5 flex rounded-xl bg-surface-2 p-1">
+        {(['login', 'signup'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab}
+            onClick={() => { setActiveTab(tab); setErrorMessage(null); }}
+            className={`w-1/2 rounded-lg py-2 text-sm font-semibold ui-transition ${
+              activeTab === tab ? 'bg-surface-1 text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            {tab === 'login' ? 'Sign In' : 'Sign Up'}
+          </button>
+        ))}
       </div>
 
-      {/* Form */}
       <form onSubmit={handleSubmit} className="space-y-4">
         {activeTab === 'signup' && (
-          <div>
-            <label className="block text-xs font-semibold text-neutral-700 mb-1">Full Name</label>
-            <div className="relative">
-              <User className="absolute left-3.5 top-3 h-4 w-4 text-neutral-400" />
-              <input
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Alex Mercer"
-                className="w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-4 py-2.5 text-xs text-neutral-900 focus:border-violet-500 focus:outline-hidden focus:ring-1 focus:ring-violet-500"
-              />
-            </div>
-          </div>
+          <Field id="full-name" label="Full Name" Icon={User} type="text" required
+            value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alex Mercer" autoComplete="name" />
         )}
+        <Field id="email" label="Email Address" Icon={Mail} type="email" required
+          value={email} onChange={(e) => setEmail(e.target.value)} placeholder="alex@example.com" autoComplete="email" />
+        <Field id="password" label="Password" Icon={Lock} type="password" required
+          value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••"
+          autoComplete={activeTab === 'signup' ? 'new-password' : 'current-password'} />
 
-        <div>
-          <label className="block text-xs font-semibold text-neutral-700 mb-1">Email Address</label>
-          <div className="relative">
-            <Mail className="absolute left-3.5 top-3 h-4 w-4 text-neutral-400" />
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="alex@example.com"
-              className="w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-4 py-2.5 text-xs text-neutral-900 focus:border-violet-500 focus:outline-hidden focus:ring-1 focus:ring-violet-500"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-neutral-700 mb-1">Password</label>
-          <div className="relative">
-            <Lock className="absolute left-3.5 top-3 h-4 w-4 text-neutral-400" />
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-4 py-2.5 text-xs text-neutral-900 focus:border-violet-500 focus:outline-hidden focus:ring-1 focus:ring-violet-500"
-            />
-          </div>
-        </div>
-
-        {errorMessage && (
-          <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={isLoading || isGoogleLoading}
-          className="w-full flex items-center justify-center gap-2 rounded-xl bg-neutral-900 py-3 px-4 text-xs font-bold text-white shadow-xs transition-all hover:bg-neutral-800 disabled:bg-neutral-300"
-        >
-          {isLoading ? (
-            <Loader2 className="h-4 w-4 animate-spin text-white" />
-          ) : (
-            <>
-              <span>{activeTab === 'login' ? 'Sign In' : 'Create Account'}</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </>
-          )}
-        </button>
+        <Button type="submit" size="lg" disabled={busy} loading={isLoading} className="w-full">
+          {!isLoading && <>{activeTab === 'login' ? 'Sign In' : 'Create Account'} <ArrowRight className="h-4 w-4" /></>}
+        </Button>
       </form>
 
-      {/* Divider */}
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-neutral-200" />
-        </div>
-        <div className="relative flex justify-center text-xs">
-          <span className="bg-white px-2 text-neutral-400 uppercase tracking-wider text-[10px] font-semibold">
-            Or Instant Evaluation
-          </span>
+      <div className="relative my-5">
+        <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-border" /></div>
+        <div className="relative flex justify-center text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <span className="bg-surface-1 px-3">Or instant evaluation</span>
         </div>
       </div>
 
-      {/* Instant Demo Account Button */}
-      <button
-        type="button"
-        onClick={handleDemoLogin}
-        disabled={isLoading || isGoogleLoading}
-        className="w-full flex items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50/60 py-2.5 px-4 text-xs font-bold text-violet-700 transition-all hover:bg-violet-100 hover:border-violet-300"
-      >
-        <Sparkles className="h-3.5 w-3.5 text-violet-600" />
-        <span>One-Click Demo Developer Account</span>
-      </button>
-    </div>
+      <Button variant="outline" onClick={handleDemoLogin} disabled={busy} className="w-full border-indigo-200 bg-accent-soft/60 text-accent-ink hover:bg-accent-soft">
+        <Sparkles className="h-4 w-4 text-accent" /> One-Click Demo Developer Account
+      </Button>
+    </Card>
   );
 }
 
 export default function AuthPage() {
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex flex-col text-neutral-900">
+    <div className="min-h-screen flex flex-col bg-canvas text-ink">
       <Navbar />
       <div className="flex flex-1 items-center justify-center px-4 py-12">
-        <Suspense fallback={<div className="text-center text-xs text-neutral-500">Loading...</div>}>
+        <Suspense fallback={<div className="w-full max-w-md"><Skeleton className="h-[560px] rounded-2xl" /></div>}>
           <AuthContent />
         </Suspense>
       </div>

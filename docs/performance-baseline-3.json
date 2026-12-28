@@ -1,0 +1,116 @@
+{
+  "measuredAt": "2026-12-28T08:27:39.598Z",
+  "baseUrl": "http://127.0.0.1:3200",
+  "lighthouseMobile": [
+    {
+      "url": "http://127.0.0.1:3200/",
+      "performanceScore": 67,
+      "fcpMs": 974.9260000000002,
+      "lcpMs": 974.9260000000002,
+      "tbtMs": 5652.999999999999,
+      "cls": 0.01776064840334723,
+      "speedIndexMs": 4535.081615625329,
+      "totalByteWeightBytes": 242104,
+      "bootupTimeMs": 718.0239999999986,
+      "unusedJavascriptBytes": 49681
+    },
+    {
+      "url": "http://127.0.0.1:3200/dashboard",
+      "performanceScore": 50,
+      "fcpMs": 2711.5651500000004,
+      "lcpMs": 3784.19545,
+      "tbtMs": 4913,
+      "cls": 0,
+      "speedIndexMs": 5921.006697353129,
+      "totalByteWeightBytes": 229600,
+      "bootupTimeMs": 1167.0599999999974,
+      "unusedJavascriptBytes": 21594
+    }
+  ],
+  "webVitalsMobile": [
+    {
+      "url": "http://127.0.0.1:3200/",
+      "cls": 0.009253920848501917,
+      "fcpMs": 2372,
+      "jsTransferBytes": 161072,
+      "lcpMs": null,
+      "inpProxyMs": 0
+    },
+    {
+      "url": "http://127.0.0.1:3200/dashboard",
+      "cls": 0.0010661754568860905,
+      "fcpMs": 256,
+      "jsTransferBytes": 167995,
+      "lcpMs": null,
+      "inpProxyMs": 0
+    }
+  ],
+  "apiLatency": {
+    "GET /api/integration-status": {
+      "samples": 5,
+      "p50Ms": 398,
+      "p95Ms": 805,
+      "minMs": 382,
+      "maxMs": 805
+    },
+    "GET /api/auth/me": {
+      "samples": 5,
+      "p50Ms": 13,
+      "p95Ms": 25,
+      "minMs": 11,
+      "maxMs": 25
+    },
+    "POST /api/auth/login (demo)": {
+      "samples": 3,
+      "p50Ms": 34,
+      "p95Ms": 51,
+      "minMs": 32,
+      "maxMs": 51
+    },
+    "GET /api/projects": {
+      "samples": 3,
+      "p50Ms": 25,
+      "p95Ms": 26,
+      "minMs": 18,
+      "maxMs": 26
+    },
+    "GET /api/resumes": {
+      "samples": 3,
+      "p50Ms": 17,
+      "p95Ms": 19,
+      "minMs": 9,
+      "maxMs": 19
+    },
+    "GET /api/mastery": {
+      "samples": 3,
+      "p50Ms": 22,
+      "p95Ms": 27,
+      "minMs": 12,
+      "maxMs": 27
+    },
+    "GET /api/history": {
+      "samples": 3,
+      "p50Ms": 18,
+      "p95Ms": 25,
+      "minMs": 10,
+      "maxMs": 25
+    },
+    "GET /api/analytics": {
+      "samples": 3,
+      "p50Ms": 9,
+      "p95Ms": 13,
+      "minMs": 8,
+      "maxMs": 13
+    }
+  },
+  "baseline": {
+    "lighthouseMobileHomeScore": 65,
+    "jsBundleKb": 1561,
+    "tbtMs": 7650,
+    "apiLatencyMs": [
+      400,
+      1500
+    ],
+    "eslintErrors": 20
+  }
+}

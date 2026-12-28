@@ -60,13 +60,40 @@ function excerpt(text: string, max = 900): string {
 
 function sha256(s: string): string { return createHash('sha256').update(s).digest('hex').slice(0, 16); }
 
-function detectByRegex(texts: Array<{ path: string; text: string }>, patterns: Array<{ label: string; rx: RegExp }>, limit = 20): string[] {
+interface DetectionPattern {
+  label: string;
+  /** Content regex (tested against file content, or path when pathOnly is set). */
+  rx: RegExp;
+  /** Optional explicit path regex; when provided, both path and content are checked. */
+  pathRx?: RegExp;
+  /** When true, only the path is tested. */
+  pathOnly?: boolean;
+}
+
+/** Path-aware signal detection: prevents e.g. `.tsx?$` or workflow names matching prose in a README. */
+export function detectByRegex(texts: Array<{ path: string; text: string }>, patterns: DetectionPattern[], limit = 20): string[] {
   const out: string[] = [];
-  for (const { text } of texts) {
-    for (const p of patterns) {
-      if (p.rx.test(text) && !out.includes(p.label)) out.push(p.label);
-      if (out.length >= limit) return out;
+  const push = (label: string) => {
+    if (!out.includes(label)) out.push(label);
+  };
+  const test = (rx: RegExp, value: string) => {
+    rx.lastIndex = 0;
+    return rx.test(value);
+  };
+  for (const p of patterns) {
+    for (const { path, text } of texts) {
+      const isProse = /\.(md|mdx|txt|rst|adoc)$/i.test(path);
+      const matched = p.pathOnly
+        ? test(p.rx, path)
+        : p.pathRx
+          ? test(p.pathRx, path) || (!isProse && test(p.rx, text))
+          : (!isProse && test(p.rx, text)) || (p.rx.test(path));
+      if (matched) {
+        push(p.label);
+        break;
+      }
     }
+    if (out.length >= limit) return out.slice(0, limit);
   }
   return out;
 }
@@ -83,7 +110,7 @@ export async function scanGitHubRepo(params: {
   const owner = repo.owner;
   const name = repo.name;
   await params.onProgress?.('Listing repository tree…', 10);
-  const tree = await fetchRepoTree(token, owner, name, commitSha);
+  const { tree, truncated } = await fetchRepoTree(token, owner, name, commitSha);
   const candidates = tree
     .filter((n) => n.type === 'blob' && typeof n.path === 'string')
     .filter((n) => !shouldSkip(n.path, n.size))
@@ -96,6 +123,7 @@ export async function scanGitHubRepo(params: {
   let totalBytes = 0;
   let filesScanned = 0;
   let filesSkipped = Math.max(0, tree.length - candidates.length);
+  if (truncated) filesSkipped += 1;
 
   for (let i = 0; i < candidates.length && filesScanned < MAX_FILES && totalBytes < MAX_TOTAL_BYTES; i++) {
     if (await params.shouldCancel?.()) throw new Error('CANCELED');
@@ -117,13 +145,17 @@ export async function scanGitHubRepo(params: {
     const kind = node.kind;
     scannedTexts.push({ path: node.path, text: clipped, kind });
     if (evidence.length < MAX_EVIDENCE) {
+      const snippet = excerpt(clipped, node.path.toLowerCase().startsWith('readme') ? 1800 : 900);
+      const lineCount = snippet.split('\n').length;
       evidence.push({
         id: `ev_${sha256(`${repo.full_name}:${commitSha}:${node.path}`)}`,
         repo_full_name: repo.full_name,
         branch,
         commit_sha: commitSha,
         path: node.path,
-        excerpt: excerpt(clipped, node.path.toLowerCase().startsWith('readme') ? 1800 : 900),
+        start_line: 1,
+        end_line: lineCount,
+        excerpt: snippet,
         kind,
         captured_at: new Date().toISOString(),
       });
@@ -131,69 +163,68 @@ export async function scanGitHubRepo(params: {
   }
 
   await params.onProgress?.('Building evidence-backed project profile…', 88);
-  const joined = scannedTexts.map((t) => `FILE ${t.path}\n${t.text}`).join('\n\n').slice(0, 250_000);
   const languages = detectByRegex(scannedTexts, [
-    { label: 'TypeScript', rx: /\.tsx?$|\"typescript\"|tsconfig\.json/i },
-    { label: 'JavaScript', rx: /\.jsx?$|\"javascript\"/i },
-    { label: 'Python', rx: /\.py$|requirements\.txt|pyproject\.toml/i },
-    { label: 'Go', rx: /\.go$|go\.mod/i },
-    { label: 'Java', rx: /\.java$|pom\.xml|build\.gradle/i },
-    { label: 'Rust', rx: /\.rs$|Cargo\.toml/i },
-    { label: 'SQL', rx: /\.sql$|\bSELECT\b|\bCREATE TABLE\b/i },
+    { label: 'TypeScript', rx: /"typescript"\s*:|\"typescript\"|from ['"].+\.tsx?['"]/i, pathRx: /\.tsx?$|tsconfig\.json$/i },
+    { label: 'JavaScript', rx: /"javascript"\s*:|from ['"].+\.jsx?['"]/i, pathRx: /\.jsx?$/i },
+    { label: 'Python', rx: /from \w+ import|def \w+\(/, pathRx: /\.py$|requirements\.txt$|pyproject\.toml$/i },
+    { label: 'Go', rx: /\bpackage \w+/i, pathRx: /\.go$|go\.mod$/i },
+    { label: 'Java', rx: /public class \w+/i, pathRx: /\.java$|pom\.xml$|build\.gradle$/i },
+    { label: 'Rust', rx: /\bfn \w+\(/i, pathRx: /\.rs$|Cargo\.toml$/i },
+    { label: 'SQL', rx: /\bSELECT\b|\bCREATE TABLE\b/i, pathRx: /\.sql$/i },
   ]);
   const frameworks = detectByRegex(scannedTexts, [
-    { label: 'Next.js', rx: /next\.config|from ['"]next|next\/app|next\/document/i },
-    { label: 'React', rx: /from ['"]react['"]|react-dom/i },
+    { label: 'Next.js', rx: /from ['"]next|next\/app|next\/document/i, pathRx: /next\.config|src\/app\/|next\.env/i },
+    { label: 'React', rx: /from ['"]react['"]|react-dom/i, pathRx: /\.tsx$|\.jsx$/i },
     { label: 'Express', rx: /from ['"]express['"]|require\(['"]express['"]\)/i },
     { label: 'FastAPI', rx: /from fastapi|FastAPI\(/i },
-    { label: 'Django', rx: /django|manage\.py/i },
+    { label: 'Django', rx: /\bdjango\b/i, pathRx: /manage\.py$/i },
     { label: 'Flask', rx: /from flask|Flask\(/i },
-    { label: 'Tailwind CSS', rx: /tailwindcss|tailwind\.config/i },
-    { label: 'Prisma', rx: /prisma|schema\.prisma/i },
-    { label: 'Firebase', rx: /firebase\/|firebase-admin|initializeApp\(/i },
-    { label: 'Playwright', rx: /@playwright\/test|playwright\.config/i },
-    { label: 'Vitest', rx: /vitest|describe\(|it\(/i },
+    { label: 'Tailwind CSS', rx: /tailwindcss/i, pathRx: /tailwind\.config/i },
+    { label: 'Prisma', rx: /\bprisma\b/i, pathRx: /schema\.prisma$/i },
+    { label: 'Firebase', rx: /firebase\/|firebase-admin|initializeApp\(/i, pathRx: /firebase\.json$/i },
+    { label: 'Playwright', rx: /@playwright\/test/i, pathRx: /playwright\.config/i },
+    { label: 'Vitest', rx: /from ['"]vitest['"]|defineConfig\(\{[^}]*test:/i, pathRx: /vitest\.config/i },
   ]);
   const deps = detectByRegex(scannedTexts, [
-    { label: 'zod', rx: /"zod"|'zod'|from ['"]zod['"]/i },
-    { label: 'firebase', rx: /"firebase"|"firebase-admin"/i },
+    { label: 'zod', rx: /"zod"\s*:|'zod'\s*:|from ['"]zod['"]/i },
+    { label: 'firebase', rx: /"firebase"\s*:|"firebase-admin"\s*:/i },
     { label: 'next', rx: /"next"\s*:/i },
     { label: 'react', rx: /"react"\s*:/i },
-    { label: 'prisma', rx: /"@prisma\/client"|"prisma"/i },
+    { label: 'prisma', rx: /"@prisma\/client"\s*:|"prisma"\s*:/i },
   ], 30);
   const scripts = detectByRegex(scannedTexts, [
     { label: 'build', rx: /"build"\s*:/i },
     { label: 'test', rx: /"test"\s*:/i },
     { label: 'lint', rx: /"lint"\s*:/i },
     { label: 'typecheck', rx: /"typecheck"\s*:/i },
-    { label: 'e2e', rx: /"test:e2e"|"e2e"/i },
+    { label: 'e2e', rx: /"test:e2e"\s*:|"e2e"\s*:/i },
   ], 20);
   const apiSignals = detectByRegex(scannedTexts, [
-    { label: 'REST route handlers', rx: /export\s+async\s+function\s+(GET|POST|PUT|PATCH|DELETE)\b|app\.(get|post|put|delete)\(/ },
+    { label: 'REST route handlers', rx: /export\s+async\s+function\s+(GET|POST|PUT|PATCH|DELETE)\b|app\.(get|post|put|delete)\(/, pathRx: /(^|\/)routes?\//i },
     { label: 'GraphQL', rx: /\bgraphql\b|type Query|type Mutation/i },
-    { label: 'Webhooks/callbacks', rx: /webhook|callback/i },
+    { label: 'Webhooks/callbacks', rx: /webhook/i, pathRx: /webhook|callback/i },
   ]);
   const dataSignals = detectByRegex(scannedTexts, [
     { label: 'Database/persistence', rx: /\b(prisma|firestore|postgres|mysql|mongodb|sqlite|redis)\b/i },
-    { label: 'Schema/model definitions', rx: /model\s+\w+\s+\{|createTable|schema/i },
+    { label: 'Schema/model definitions', rx: /model\s+\w+\s+\{|createTable/i, pathRx: /schema|migration|prisma|entity|model/i },
   ]);
   const authSignals = detectByRegex(scannedTexts, [
-    { label: 'Authentication/session', rx: /\bauth\b|session|jwt|oauth|next-auth|firebase auth/i },
-    { label: 'Authorization/roles', rx: /role|permission|authorize|protected route/i },
+    { label: 'Authentication/session', rx: /\bauth\b|session|jwt|oauth|next-auth|firebase auth/i, pathRx: /auth|session|security/i },
+    { label: 'Authorization/roles', rx: /\brole\b|permission|authorize|protected route/i },
   ]);
   const testingSignals = detectByRegex(scannedTexts, [
-    { label: 'Unit/integration tests', rx: /vitest|jest|describe\(|it\(/i },
-    { label: 'E2E tests', rx: /playwright|cypress/i },
+    { label: 'Unit/integration tests', rx: /vitest|jest|describe\(/i, pathRx: /\.(test|spec)\./i },
+    { label: 'E2E tests', rx: /@playwright\/test|playwright\.config|cypress/i, pathRx: /e2e|playwright|cypress/i },
   ]);
   const infraSignals = detectByRegex(scannedTexts, [
-    { label: 'CI workflow', rx: /\.github\/workflows|workflow_dispatch|runs-on:/i },
-    { label: 'Docker/containerization', rx: /Dockerfile|docker-compose/i },
-    { label: 'Vercel deployment config', rx: /vercel\.json|VERCEL/i },
+    { label: 'CI workflow', rx: /workflow_dispatch|runs-on:/i, pathRx: /\.github\/workflows/i },
+    { label: 'Docker/containerization', rx: /FROM \w+/i, pathRx: /Dockerfile|docker-compose/i },
+    { label: 'Vercel deployment config', rx: /"framework"\s*:/i, pathRx: /vercel\.json$/i },
   ]);
   const architectureSignals = detectByRegex(scannedTexts, [
-    { label: 'App Router / route-based UI', rx: /src\/app\/|app\/api\//i },
-    { label: 'Componentized UI', rx: /components\/|export default function .*Page/i },
-    { label: 'Server/client separation', rx: /'use client'|server-only|route\.ts/i },
+    { label: 'App Router / route-based UI', rx: /from ['"]next\/|export\s+default\s+function/, pathRx: /^src\/app\/|^app\//i },
+    { label: 'Componentized UI', rx: /export default function .*Page/i, pathRx: /components\//i },
+    { label: 'Server/client separation', rx: /'use client'|server-only/i, pathRx: /route\.ts$/i },
   ]);
   const riskyClaimSignals = detectByRegex(scannedTexts, [
     { label: 'Performance/scale claim needs evidence', rx: /\b(latency|throughput|scale|optimized|fast|real-time|99\.9%)\b/i },
@@ -234,6 +265,7 @@ export async function scanGitHubRepo(params: {
     scanner_version: 'v1-bounded-evidence',
     file_count_scanned: filesScanned,
     files_skipped: filesSkipped,
+    tree_truncated: truncated,
     evidence,
     concepts: boundedConcepts,
     summary: {

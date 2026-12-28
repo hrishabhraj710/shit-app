@@ -112,7 +112,7 @@ describe('API integration: auth, isolation, ingestion, practice, mastery, admin'
   it('rejects unauthenticated requests and unsigned legacy cookies', async () => {
     cookieStore.clear();
     expect((await (await authMe()).json()) as { authenticated: boolean }).toMatchObject({ authenticated: false });
-    expect((await projects()).status).toBe(401);
+    expect((await projects(req('/api/projects'))).status).toBe(401);
     expect((await resumes()).status).toBe(401);
     expect((await mastery()).status).toBe(401);
     expect((await history(req('/api/history'))).status).toBe(401);
@@ -155,7 +155,7 @@ describe('API integration: auth, isolation, ingestion, practice, mastery, admin'
     expect(resumeList.resumes[0].extracted_text).toBe(''); // never expose raw resume text to client
 
     const projectId = upData.project_ids[0];
-    const projList = (await (await projects()).json()) as { projects: Array<{ id: string }> };
+    const projList = (await (await projects(req('/api/projects'))).json()) as { projects: Array<{ id: string }> };
     expect(projList.projects.some((p) => p.id === projectId)).toBe(true);
 
     // Practice session in every supported mode
@@ -234,8 +234,8 @@ describe('API integration: auth, isolation, ingestion, practice, mastery, admin'
     // User B cannot access User A's data
     const userB = await demoLogin();
     createdUserIds.push(userB);
-    expect((await projects()).status).toBe(200);
-    const bProjects = (await (await projects()).json()) as { projects: unknown[] };
+    expect((await projects(req('/api/projects'))).status).toBe(200);
+    const bProjects = (await (await projects(req('/api/projects'))).json()) as { projects: unknown[] };
     expect(bProjects.projects.length).toBe(0);
     expect((await uploadJob(req(`/api/upload/${jobId}`), { params: Promise.resolve({ jobId: jobId! }) })).status).toBe(404);
     const bHistory = (await (await history(req('/api/history'))).json()) as { total: number };

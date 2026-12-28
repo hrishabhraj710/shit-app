@@ -6,7 +6,7 @@ import Link from 'next/link';
 import {
   ArrowLeft, CheckCircle2, XCircle, Loader2, Trophy, Target, ArrowRight,
   Brain, Clock, Flame, BarChart3, Zap, Pause, Play, Lightbulb, SkipForward,
-  Sparkles, Award, ChevronDown, ChevronUp, RotateCcw,
+  Sparkles, Award, ChevronDown, ChevronUp, RotateCcw, ShieldCheck,
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import DifficultyBadge from '@/components/DifficultyBadge';
@@ -42,6 +42,33 @@ function formatTime(ms: number) {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function provenanceInfo(q: Question): { label: string; tone: string; detail?: string } {
+  if (q.source_type === 'general_knowledge' || q.evidence_status === 'general') {
+    return { label: 'General technical assessment', tone: 'bg-info-soft text-info-ink border-blue-200' };
+  }
+  if (q.repo_full_name || (q.evidence_ids && q.evidence_ids.length > 0)) {
+    return {
+      label: 'GitHub code evidence',
+      tone: 'bg-success-soft text-success-ink border-emerald-200',
+      detail: [q.repo_full_name, q.repo_commit_sha?.slice(0, 7)].filter(Boolean).join(' @ '),
+    };
+  }
+  const labels: Record<string, string> = {
+    resume_claim: 'Resume claim',
+    project_document: 'Uploaded document',
+    implementation_detail: 'Project detail',
+    skill: 'Listed skill',
+    conversation_history: 'Prior answer follow-up',
+  };
+  return {
+    label: labels[q.source_type || ''] || 'Grounded in your project',
+    tone: q.evidence_status === 'verified'
+      ? 'bg-success-soft text-success-ink border-emerald-200'
+      : 'bg-surface-2 text-ink-secondary border-border',
+    detail: q.evidence_status ? `Evidence: ${q.evidence_status.replaceAll('_', ' ')}` : undefined,
+  };
 }
 
 function ScoreBar({ label, value }: { label: string; value: number }) {
@@ -424,7 +451,7 @@ function PracticeContent() {
       <div className="min-h-screen bg-background">
         <Navbar />
         <div className="flex flex-col items-center justify-center pt-40 gap-4">
-          <p className="text-red-400">{error}</p>
+          <p className="text-danger">{error}</p>
           <Link href="/dashboard" className="text-neon-green hover:underline text-sm">Back to Dashboard</Link>
         </div>
       </div>
@@ -450,7 +477,7 @@ function PracticeContent() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
               <div className="bg-surface-2 rounded-xl p-4 text-center"><p className="text-2xl font-bold text-text-primary">{sessionStats.correct}/{sessionStats.total}</p><p className="text-xs text-text-muted mt-1">Correct</p></div>
               <div className="bg-surface-2 rounded-xl p-4 text-center"><p className="text-2xl font-bold text-neon-green">{accuracy}%</p><p className="text-xs text-text-muted mt-1">Accuracy</p></div>
-              <div className="bg-surface-2 rounded-xl p-4 text-center"><p className="text-2xl font-bold text-amber-300">+{sessionXp} XP</p><p className="text-xs text-text-muted mt-1">Earned this run</p></div>
+              <div className="bg-surface-2 rounded-xl p-4 text-center"><p className="text-2xl font-bold text-warning-ink">+{sessionXp} XP</p><p className="text-xs text-text-muted mt-1">Earned this run</p></div>
               <div className="bg-surface-2 rounded-xl p-4 text-center"><p className="text-2xl font-bold text-text-primary">{formatTime(elapsedMs)}</p><p className="text-xs text-text-muted mt-1">Time</p></div>
             </div>
 
@@ -463,19 +490,19 @@ function PracticeContent() {
               <div className="mb-6 space-y-3">
                 {conceptsImproved.length > 0 && (
                   <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4">
-                    <p className="text-xs font-semibold text-emerald-300 mb-1.5 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Concepts leveled up</p>
+                    <p className="text-xs font-semibold text-success-ink mb-1.5 flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Concepts leveled up</p>
                     <p className="text-sm text-text-secondary">{conceptsImproved.join(', ')}</p>
                   </div>
                 )}
                 {conceptsMastered.length > 0 && (
                   <div className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-4">
-                    <p className="text-xs font-semibold text-violet-300 mb-1.5 flex items-center gap-1.5"><Award className="w-3.5 h-3.5" /> Concepts mastered</p>
+                    <p className="text-xs font-semibold text-accent-ink mb-1.5 flex items-center gap-1.5"><Award className="w-3.5 h-3.5" /> Concepts mastered</p>
                     <p className="text-sm text-text-secondary">{conceptsMastered.join(', ')}</p>
                   </div>
                 )}
                 {achievements.length > 0 && (
                   <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
-                    <p className="text-xs font-semibold text-amber-300 mb-2 flex items-center gap-1.5"><Trophy className="w-3.5 h-3.5" /> Achievements unlocked</p>
+                    <p className="text-xs font-semibold text-warning-ink mb-2 flex items-center gap-1.5"><Trophy className="w-3.5 h-3.5" /> Achievements unlocked</p>
                     <div className="flex flex-wrap gap-2">
                       {achievements.map((key) => (
                         <span key={key} className="text-xs px-2.5 py-1 rounded-lg bg-surface-2 border border-border text-text-primary">{ACHIEVEMENTS[key]?.title || key}</span>
@@ -548,14 +575,14 @@ function PracticeContent() {
           </Link>
           <div className="flex items-center gap-2 text-xs text-text-muted">
             <span className="px-2 py-1 rounded-md bg-surface-2 border border-border text-text-secondary">{MODE_LABELS[mode]}</span>
-            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-300" title="Your XP and level">
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-warning-ink" title="Your XP and level">
               <Zap className="w-3 h-3" /> {award?.xp_total ?? 0} XP · Lv {level}
             </span>
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface-2 border border-border text-text-secondary" title="Correct-answer streak">
-              <Flame className="w-3 h-3 text-orange-400" /> {streak}
+              <Flame className="w-3 h-3 text-warning" /> {streak}
             </span>
             {remainingMs !== null && (
-              <span className={cn('inline-flex items-center gap-1 px-2 py-1 rounded-md border', remainingMs < 15000 ? 'text-red-400 border-red-500/30 bg-red-500/10' : 'text-text-secondary border-border bg-surface-2')}>
+              <span className={cn('inline-flex items-center gap-1 px-2 py-1 rounded-md border', remainingMs < 15000 ? 'text-danger border-red-500/30 bg-red-500/10' : 'text-text-secondary border-border bg-surface-2')}>
                 <Clock className="w-3 h-3" /> {formatTime(remainingMs)}
               </span>
             )}
@@ -577,13 +604,30 @@ function PracticeContent() {
             <div className="flex items-center gap-2 mb-5 flex-wrap">
               <DifficultyBadge level={q.difficulty} />
               <span className="text-xs px-2 py-0.5 rounded-md bg-neon-green/10 text-neon-green border border-neon-green/20">{q.topic}</span>
-              {q.is_remediation && <span className="text-xs px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/20">Targeted repair · easier</span>}
+              {q.is_remediation && <span className="text-xs px-2 py-0.5 rounded-md bg-amber-500/10 text-warning-ink border border-amber-500/20">Targeted repair · easier</span>}
               <span className={cn('text-xs px-2 py-0.5 rounded-md border', STATE_COLORS[conceptState] || STATE_COLORS.unseen)} title="Concept-specific mastery state">
                 {conceptState} · {award?.concept_confidence ?? 0}% confidence
               </span>
               {!evaluation && !paused && (
                 <span className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-xs text-text-muted" title="MCQ speed bonus: under 30s +10 XP, 30–60s +5 XP, over 60s +0 XP. Accuracy stays primary.">
                   <Clock className="w-3 h-3" /> {formatTime(questionElapsedMs)} this question
+                </span>
+              )}
+            </div>
+
+            <div className="mb-4 flex flex-wrap items-center gap-2 text-[11px]">
+              {(() => {
+                const info = provenanceInfo(q);
+                return (
+                  <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${info.tone}`}>
+                    <ShieldCheck className="w-3 h-3" /> {info.label}
+                    {info.detail && <span className="opacity-80">· {info.detail}</span>}
+                  </span>
+                );
+              })()}
+              {q.concept_id && (
+                <span className="rounded-md border border-border bg-surface-2 px-2 py-0.5 text-text-muted">
+                  Concept: {q.concept_id.replace(/^topic:/, '').replaceAll('_', ' ')}
                 </span>
               )}
             </div>
@@ -613,16 +657,16 @@ function PracticeContent() {
                         !showResult && isSelected && 'bg-neon-green/20 text-neon-green border-neon-green/50',
                         !showResult && !isSelected && 'bg-surface-3 text-text-muted border-border',
                         showResult && isCorrectOption && 'bg-neon-green/20 text-neon-green border-neon-green/50',
-                        showResult && isWrongSelection && 'bg-red-500/20 text-red-400 border-red-500/50',
+                        showResult && isWrongSelection && 'bg-red-500/20 text-danger border-red-500/50',
                         showResult && !isCorrectOption && !isWrongSelection && 'bg-surface-3 text-text-muted border-border'
                       )}>
                         {showResult && isCorrectOption ? <CheckCircle2 className="w-4 h-4" /> : showResult && isWrongSelection ? <XCircle className="w-4 h-4" /> : label}
                       </span>
                       <span className="flex-1 min-w-0">
-                        <span className={cn('block text-sm leading-relaxed pt-0.5', showResult && isCorrectOption ? 'text-neon-green' : showResult && isWrongSelection ? 'text-red-400' : 'text-text-secondary')}>{option}</span>
+                        <span className={cn('block text-sm leading-relaxed pt-0.5', showResult && isCorrectOption ? 'text-neon-green' : showResult && isWrongSelection ? 'text-danger' : 'text-text-secondary')}>{option}</span>
                         {!showResult && isSelected && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-neon-green">Selected</span>}
                         {showResult && isCorrectOption && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-neon-green">Correct answer</span>}
-                        {showResult && isWrongSelection && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-red-400">Your answer</span>}
+                        {showResult && isWrongSelection && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-danger">Your answer</span>}
                       </span>
                     </button>
                   );
@@ -662,9 +706,9 @@ function PracticeContent() {
 
             {hintShown && !evaluation && (
               <div className="mt-4 rounded-xl border border-sky-500/20 bg-sky-500/5 p-3.5 flex items-start gap-2.5">
-                <Lightbulb className="w-4 h-4 text-sky-300 mt-0.5 shrink-0" />
+                <Lightbulb className="w-4 h-4 text-info-ink mt-0.5 shrink-0" />
                 <div>
-                  <p className="text-xs font-semibold text-sky-300 mb-0.5">Hint</p>
+                  <p className="text-xs font-semibold text-info-ink mb-0.5">Hint</p>
                   <p className="text-sm text-text-secondary">{hintText}</p>
                 </div>
               </div>
@@ -677,7 +721,7 @@ function PracticeContent() {
             )}
 
             {error && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-400">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/5 p-3 text-sm text-danger">
                 <span>{error}</span>
                 {retryPayload && !submitting && (
                   <button type="button" onClick={() => void handleSubmit(retryPayload)}
@@ -727,11 +771,11 @@ function PracticeContent() {
               <div className="mt-6 space-y-4 animate-fade-in">
                 <div className={cn('p-4 rounded-xl border', isCorrect ? 'bg-neon-green/5 border-neon-green/20' : 'bg-red-500/5 border-red-500/20')}>
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                    <p className={cn('text-sm font-semibold', isCorrect ? 'text-neon-green' : 'text-red-400')}>
+                    <p className={cn('text-sm font-semibold', isCorrect ? 'text-neon-green' : 'text-danger')}>
                       {isCorrect ? 'Correct' : 'Gap detected'} · {evalResult.score}/100
                     </p>
                     <div className="flex items-center gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-300">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-warning-ink">
                         <Zap className="w-3 h-3" /> +{evaluation.gameplay?.xp_gained ?? 0} XP
                       </span>
                       <span className="text-text-muted">{evaluation.gameplay?.achievements_unlocked?.length ? `${evaluation.gameplay.achievements_unlocked.length} achievement${evaluation.gameplay.achievements_unlocked.length > 1 ? 's' : ''} unlocked` : evalResult.evaluation_source === 'ai' ? 'AI eval' : 'Deterministic eval'}</span>
@@ -743,7 +787,7 @@ function PracticeContent() {
                 {evaluation.gameplay && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]" aria-label="XP breakdown">
                     <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Base XP</p><p className="font-semibold text-text-primary">+{evaluation.gameplay.base_xp ?? Math.max(0, (evaluation.gameplay.xp_gained || 0) - (evaluation.gameplay.speed_bonus_xp || 0))}</p></div>
-                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Speed bonus</p><p className="font-semibold text-amber-300">+{evaluation.gameplay.speed_bonus_xp ?? 0}</p></div>
+                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Speed bonus</p><p className="font-semibold text-warning-ink">+{evaluation.gameplay.speed_bonus_xp ?? 0}</p></div>
                     <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Total XP</p><p className="font-semibold text-neon-green">+{evaluation.gameplay.xp_gained ?? 0}</p></div>
                     <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Response time</p><p className="font-semibold text-text-primary">{evaluation.gameplay.response_time_ms != null ? `${(evaluation.gameplay.response_time_ms / 1000).toFixed(1)}s` : '—'}</p></div>
                   </div>

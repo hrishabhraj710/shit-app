@@ -226,7 +226,7 @@ describe('SH!T 2.0 end-to-end adaptive learning journey', () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, JSON.stringify(legacy), 'utf8');
 
-    expect((await projects()).status).toBe(200);
+    expect((await projects(req('/api/projects'))).status).toBe(200);
     const analyticsRes = await analytics();
     expect(analyticsRes.status).toBe(200);
     const data = (await analyticsRes.json()) as { gameplay?: { xp_total: number; achievements: string[] } };

@@ -28,15 +28,15 @@ import {
   AIResumeAnalysisResult,
   GitHubConnection,
   GitHubRepoSnapshot,
-  GitHubIngestionJob,
 } from '@/types';
 import { evaluateTopicPerformance, calculateStreakUpdate } from '@/lib/adaptive-engine/rules';
-import { buildMasteryProfile, pickWeakTopics, summarizeSessions } from '@/lib/adaptive-engine/mastery';
+import { buildMasteryProfile, summarizeSessions } from '@/lib/adaptive-engine/mastery';
 import {
   applyGameplayAnswer,
   emptyGameplay,
   normalizeGameplay,
   recommendNextChallenge,
+  XP_PER_LEVEL,
 } from '@/lib/adaptive-engine/gameplay';
 import { getOrBuildConceptMap } from '@/lib/ai/resume-intelligence';
 import { buildQuestionBlueprint, buildRemediationBlueprintItem } from '@/lib/ai/question-blueprint';
@@ -628,6 +628,20 @@ export class DataRepository {
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }
 
+  /** SH!T 3.0 additive: single workspace read returning projects plus their session summaries. */
+  static async getProjectsWithSessions(userId: string): Promise<{ projects: Project[]; sessions: import('@/types').SessionSummary[] }> {
+    const state = await loadWorkspace(userId);
+    const projects = state.projects
+      .filter((p) => p.user_id === userId)
+      .map((p) => computeProjectStats(state, p))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const sessions = summarizeSessions(
+      state.sessions.filter((s) => s.user_id === userId),
+      state.projects.filter((p) => p.user_id === userId)
+    ).sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
+    return { projects, sessions };
+  }
+
   static async getProjectById(userId: string, projectId: string): Promise<Project | null> {
     const state = await loadWorkspace(userId);
     const project = state.projects.find((p) => p.id === projectId && p.user_id === userId);
@@ -1025,6 +1039,9 @@ static async submitAnswer(
           historyTotal: state.attempts.filter((a) => a.project_id === liveProject.id).length,
         }
       );
+      attempt.base_xp = award.base_xp;
+      attempt.speed_bonus_xp = award.speed_bonus_xp;
+      attempt.response_time_ms = award.response_time_ms;
       const prevConceptState = (state.gameplay || emptyGameplay(now)).concepts[conceptKey]?.state;
       state.gameplay = nextGameplay;
       liveSession.xp_earned = (liveSession.xp_earned || 0) + award.xp_gained;
@@ -1256,6 +1273,165 @@ static async submitAnswer(
     };
   }
 
+  /**
+   * SH!T 3.0: one workspace read powers the entire dashboard (no API waterfalls).
+   * Every value is derived from persisted user data; missing data yields honest zeros/nulls.
+   */
+  static async getDashboardOverview(userId: string): Promise<import('@/types').DashboardOverview> {
+    const state = await loadWorkspace(userId);
+    const profile = state.profile as Profile | undefined;
+    const attempts = state.attempts.filter((a) => a.user_id === userId);
+    const projects = state.projects.filter((p) => p.user_id === userId);
+    const resumes = (state.resumes || []).filter((r) => r.user_id === userId)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const sessions = state.sessions.filter((s) => s.user_id === userId)
+      .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
+
+    // Reuse canonical metrics computation without a second workspace read.
+    const totalQuestions = attempts.length;
+    const correctAnswers = attempts.filter((a) => a.is_correct).length;
+    const overallAccuracy = totalQuestions > 0 ? Math.round((correctAnswers / totalQuestions) * 100) : 0;
+    const averageScore = totalQuestions > 0 ? Math.round(attempts.reduce((s, a) => s + (typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0), 0) / totalQuestions) : 0;
+    const highestDifficulty = Math.max(1, ...projects.map((p) => p.current_difficulty || 1));
+
+    const topicStats = new Map<string, { correct: number; total: number; level: number }>();
+    for (const a of attempts) {
+      const t = topicStats.get(a.topic) || { correct: 0, total: 0, level: a.difficulty_at_attempt };
+      t.total += 1;
+      if (a.is_correct) t.correct += 1;
+      t.level = Math.max(t.level, a.difficulty_at_attempt);
+      topicStats.set(a.topic, t);
+    }
+    const topicRankings = Array.from(topicStats.entries()).map(([topic, s]) => ({
+      topic,
+      accuracy: Math.round((s.correct / s.total) * 100),
+      level: s.level,
+    }));
+    const metrics: DashboardMetrics = {
+      total_questions_answered: totalQuestions,
+      highest_difficulty_unlocked: highestDifficulty,
+      current_streak: state.streaks.current_streak || 0,
+      overall_accuracy: overallAccuracy,
+      total_projects: projects.length,
+      average_score: averageScore,
+      strongest_topics: [...topicRankings].sort((a, b) => b.accuracy - a.accuracy).slice(0, 4),
+      weakest_topics: [...topicRankings].sort((a, b) => a.accuracy - b.accuracy).slice(0, 4),
+      sessions_completed: sessions.filter((s) => s.status === 'completed').length,
+      mock_interviews_completed: sessions.filter((s) => s.status === 'completed' && s.mode === 'mock_interview').length,
+      gameplay: state.gameplay || null,
+    };
+
+    const timed = attempts.filter((a) => typeof a.time_spent_ms === 'number' && a.time_spent_ms >= 0);
+    const average_response_time_ms = timed.length > 0
+      ? Math.round(timed.reduce((sum, a) => sum + (a.time_spent_ms || 0), 0) / timed.length)
+      : null;
+    const total_speed_bonus_xp = attempts.reduce(
+      (sum, a) => sum + Math.max(0, Number(a.speed_bonus_xp || 0)), 0
+    );
+    const total_base_xp = attempts.reduce(
+      (sum, a) => sum + Math.max(0, Number(a.base_xp || 0)), 0
+    );
+
+    const conceptValues = Object.values(state.gameplay?.concepts || {});
+    const concept_mastery = {
+      mastered: conceptValues.filter((c) => c.state === 'mastered').length,
+      proficient: conceptValues.filter((c) => c.state === 'proficient').length,
+      developing: conceptValues.filter((c) => c.state === 'developing').length,
+      learning: conceptValues.filter((c) => c.state === 'learning').length,
+      unseen: conceptValues.filter((c) => c.state === 'unseen').length,
+      total: conceptValues.length,
+    };
+    const xp_total = Math.max(0, Number(state.gameplay?.xp_total || 0));
+    const level = Math.max(1, Math.floor(xp_total / XP_PER_LEVEL) + 1);
+    const level_progress = {
+      level,
+      xp_total,
+      xp_into_level: xp_total % XP_PER_LEVEL,
+      xp_per_level: XP_PER_LEVEL,
+      xp_to_next: XP_PER_LEVEL - (xp_total % XP_PER_LEVEL),
+    };
+
+    const masteryProfile = buildMasteryProfile(state, userId);
+    const mastery: MasteryProfile = {
+      ...masteryProfile,
+      gameplay: state.gameplay || null,
+      concept_maps: state.conceptMaps || {},
+    };
+    const firstRevision = mastery.revision_plan[0];
+    const recommended_next_challenge = firstRevision
+      ? {
+          concept: firstRevision.concept,
+          project_id: firstRevision.project_id,
+          project_title: firstRevision.project_title,
+          reason: firstRevision.reason,
+          mode: (firstRevision.action === 'remedial_question' ? 'weakness_hunter' : 'adaptive') as InterviewMode,
+        }
+      : null;
+
+    const conn = state.githubConnection as GitHubConnection | null | undefined;
+    const snapshots = Object.values((state.githubSnapshots || {}) as Record<string, GitHubRepoSnapshot>)
+      .filter((s) => s && s.user_id === userId)
+      .sort((a, b) => new Date(b.analyzed_at).getTime() - new Date(a.analyzed_at).getTime());
+
+    return {
+      user: {
+        full_name: profile?.full_name || 'Developer',
+        email: profile?.email || '',
+        is_demo: Boolean((profile as unknown as { is_demo?: boolean } | undefined)?.is_demo),
+      },
+      metrics,
+      mastery,
+      projects,
+      resumes,
+      recentAttempts: [...attempts]
+        .sort((a, b) => new Date(b.answered_at).getTime() - new Date(a.answered_at).getTime())
+        .slice(0, 6)
+        .map((a) => {
+          const proj = projects.find((p) => p.id === a.project_id);
+          return {
+            id: a.id,
+            project_id: a.project_id,
+            project_title: proj?.title || 'Project',
+            question_id: a.question_id,
+            question_type: a.question_type || 'multiple_choice',
+            topic: a.topic,
+            difficulty: a.difficulty_at_attempt,
+            is_correct: a.is_correct,
+            score: typeof a.score === 'number' ? a.score : a.is_correct ? 100 : 0,
+            verdict: a.evaluation?.verdict || (a.is_correct ? 'strong' : 'incorrect'),
+            time_spent_ms: a.time_spent_ms || 0,
+            confidence: a.confidence || null,
+            answered_at: a.answered_at,
+            mode: a.mode,
+            question_preview: a.response?.text || a.response?.selected_option || a.topic,
+          };
+        }),
+      sessions: summarizeSessions(sessions.slice(0, 6), projects),
+      summary: {
+        average_response_time_ms,
+        total_speed_bonus_xp,
+        total_base_xp,
+        concept_mastery,
+        level_progress,
+        recommended_next_challenge,
+        resume_status: {
+          count: resumes.length,
+          latest_file_name: resumes[0]?.file_name || null,
+          latest_status: resumes[0]?.analysis_status || null,
+          uploaded_at: resumes[0]?.created_at || null,
+        },
+        github_status: {
+          configured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
+          connected: Boolean(conn?.connected && !conn.revoked_at && conn.token_ciphertext),
+          username: conn?.username || null,
+          snapshot_count: snapshots.length,
+          latest_repo: snapshots[0]?.repo.full_name || null,
+          latest_analyzed_at: snapshots[0]?.analyzed_at || null,
+        },
+      },
+    };
+  }
+
   static async getMasteryProfile(userId: string): Promise<MasteryProfile> {
     const state = await loadWorkspace(userId);
     const profile = buildMasteryProfile(state, userId);
@@ -1480,6 +1656,27 @@ static async submitAnswer(
     const technologies = Array.from(new Set([...(snap.summary.languages||[]), ...(snap.summary.frameworks||[]), ...(snap.summary.dependencies||[])]));
     const evidenceNotes = (snap.evidence || []).slice(0, 12).map((e) => e.path + ': ' + e.excerpt.slice(0, 180));
     const interviewTopics = Array.from(new Set([...(snap.concepts||[]).map((c)=>c.concept), ...snap.summary.architecture_signals, ...snap.summary.api_signals, ...snap.summary.data_signals, ...snap.summary.auth_signals].filter(Boolean))).slice(0, 16);
+    const resumeClaims = Array.from(new Set(state.projects
+      .filter((p) => p.user_id === userId)
+      .flatMap((p) => [
+        ...(p.project_metadata?.explicit_resume_claims || []),
+        ...(p.extracted_content?.quantitative_claims || []),
+      ]))).slice(0, 20);
+    const { crossValidateResumeAgainstGitHub } = await import('@/lib/github/cross-validation');
+    const githubIntelligence = {
+      architecture: [...snap.summary.architecture_signals, ...snap.summary.api_signals, ...snap.summary.data_signals, ...snap.summary.auth_signals].slice(0, 12),
+      stack: Array.from(new Set([...snap.summary.languages, ...snap.summary.frameworks, ...snap.summary.dependencies])).slice(0, 16),
+      components: (snap.evidence || []).filter((e) => e.kind !== 'readme').slice(0, 12).map((e) => ({
+        label: e.path.split('/').pop() || e.path,
+        evidence_path: [e.path, e.start_line && e.end_line ? `L${e.start_line}-${e.end_line}` : ''].filter(Boolean).join(':'),
+      })),
+      concepts: (snap.concepts || []).slice(0, 16).map((c) => ({
+        concept: c.concept, role: c.role, confidence: c.confidence, why: c.why, evidence_ids: c.evidence_ids || [],
+      })),
+      challenges: [...snap.summary.risky_claim_signals, ...snap.summary.testing_signals].slice(0, 8),
+      tree_truncated: snap.tree_truncated,
+      cross_validation: crossValidateResumeAgainstGitHub(resumeClaims, snap),
+    };
     const now = nowIso();
     const project: Project = {
       id: id('proj'),
@@ -1517,6 +1714,7 @@ static async submitAnswer(
         github_repo: { full_name: snap.repo.full_name, branch: snap.branch, commit_sha: snap.commit_sha, analyzed_at: snap.analyzed_at, html_url: snap.repo.html_url, private: snap.repo.private },
         github_evidence: (snap.evidence || []).slice(0, 20).map((e)=>({ id:e.id, path:e.path, start_line:e.start_line, end_line:e.end_line, excerpt:e.excerpt.slice(0, 500), kind:e.kind, commit_sha:e.commit_sha, branch:e.branch })),
         github_snapshot_id: snap.id,
+        github_intelligence: githubIntelligence,
       } as Project['project_metadata'],
       current_difficulty: 1,
       created_at: now,

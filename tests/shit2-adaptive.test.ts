@@ -11,7 +11,7 @@ import {
 } from '@/lib/adaptive-engine/gameplay';
 import {
   allowsFollowUp, buildFallbackQuestion, chooseQuestionType, chooseResponseFormat,
-  generateQuestionBatch, validateQuestionDraft, type QuestionDraft,
+  generateQuestionBatch, validateQuestionDraft,
 } from '@/lib/ai/question-generator';
 import type { AnswerEvaluation, Question, TopicMastery } from '@/types';
 

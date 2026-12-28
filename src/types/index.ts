@@ -115,6 +115,21 @@ export interface ProjectMetadata {
   github_repo?: { full_name: string; branch: string; commit_sha: string; analyzed_at?: string; html_url?: string; private?: boolean };
   github_evidence?: Array<{ id?: string; path: string; start_line?: number; end_line?: number; excerpt: string; kind: string; commit_sha?: string; branch?: string }>;
   github_snapshot_id?: string;
+  /** SH!T 3.0 additive: structured repo intelligence + resume cross-validation. */
+  github_intelligence?: {
+    architecture: string[];
+    stack: string[];
+    components: Array<{ label: string; evidence_path: string }>;
+    concepts: Array<{ concept: string; role: string; confidence: string; why: string; evidence_ids: string[] }>;
+    challenges: string[];
+    tree_truncated?: boolean;
+    cross_validation: Array<{
+      claim: string;
+      status: 'verified' | 'partially_supported' | 'unverified' | 'requires_clarification';
+      evidence_paths: string[];
+      reason: string;
+    }>;
+  };
 }
 
 export interface Project {
@@ -351,6 +366,10 @@ export interface AnswerAttempt {
   time_spent_ms?: number;
   confidence?: ConfidenceLevel | null;
   answered_at: string;
+  /** SH!T 3.0 additive: persisted server-validated scoring breakdown. */
+  base_xp?: number;
+  speed_bonus_xp?: number;
+  response_time_ms?: number;
 }
 
 export interface RemediationState {
@@ -732,6 +751,8 @@ export interface GitHubRepoSnapshot {
   scanner_version: string;
   file_count_scanned: number;
   files_skipped: number;
+  /** True when GitHub's recursive tree API truncated its response. */
+  tree_truncated?: boolean;
   evidence: GitHubEvidence[];
   concepts: GitHubInferredConcept[];
   summary: {
@@ -844,3 +865,38 @@ export interface SessionSummary {
   completed_at?: string | null;
   report?: MockInterviewReport | null;
 }
+
+/** SH!T 3.0: single consolidated, persisted-data-only dashboard payload. */
+export interface DashboardOverview {
+  user: { full_name: string; email: string; is_demo?: boolean };
+  metrics: DashboardMetrics;
+  mastery: MasteryProfile;
+  projects: Project[];
+  resumes: Resume[];
+  recentAttempts: HistoryPage['items'];
+  sessions: SessionSummary[];
+  summary: {
+    average_response_time_ms: number | null;
+    total_speed_bonus_xp: number;
+    total_base_xp: number;
+    concept_mastery: { mastered: number; proficient: number; developing: number; learning: number; unseen: number; total: number };
+    level_progress: { level: number; xp_total: number; xp_into_level: number; xp_per_level: number; xp_to_next: number };
+    recommended_next_challenge: {
+      concept: string;
+      project_id: string;
+      project_title: string;
+      reason: string;
+      mode: InterviewMode;
+    } | null;
+    resume_status: { count: number; latest_file_name: string | null; latest_status: string | null; uploaded_at: string | null };
+    github_status: {
+      configured: boolean;
+      connected: boolean;
+      username: string | null;
+      snapshot_count: number;
+      latest_repo: string | null;
+      latest_analyzed_at: string | null;
+    };
+  };
+}
+

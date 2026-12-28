@@ -54,8 +54,8 @@ export function coverageScore(needle: string, haystack: string): number {
 
 /** Symmetric Jaccard similarity over content tokens. */
 export function similarity(a: string, b: string): number {
-  const setA = new Set(tokenize(a));
-  const setB = new Set(tokenize(b));
+  const setA = new Set(tokenize(a.replace(/[-–—]/g, ' ')));
+  const setB = new Set(tokenize(b.replace(/[-–—]/g, ' ')));
   if (setA.size === 0 || setB.size === 0) return 0;
   let intersection = 0;
   for (const token of setA) {
@@ -182,19 +182,123 @@ export function shuffleOptions(
 }
 
 export function isDuplicateQuestion(questionText: string, history: string[]): boolean {
-  const normalized = normalizeForComparison(questionText).replace(/[^a-z0-9 ]/g, '');
+  const compact = (s: string) => normalizeForComparison(s).replace(/[-–—]/g, ' ').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const normalized = compact(questionText);
   if (!normalized) return false;
-  for (const prev of history.slice(-40)) {
-    const prevNorm = normalizeForComparison(prev).replace(/[^a-z0-9 ]/g, '');
+  for (const prev of history.slice(-60)) {
+    const prevNorm = compact(prev);
     if (!prevNorm) continue;
     if (prevNorm === normalized) return true;
-    if (similarity(questionText, prev) >= 0.82) return true;
+    if (similarity(questionText, prev) >= 0.78) return true;
   }
   return false;
 }
 
+/** Common technical vocabulary allowed in clearly labelled conceptual assessments. */
+export const GENERAL_TECH_TERMS = new Set([
+  'api', 'apis', 'rest', 'restful', 'graphql', 'http', 'https', 'tcp', 'udp', 'tls', 'ssl',
+  'sql', 'nosql', 'json', 'yaml', 'xml', 'oauth', 'jwt', 'uuid', 'ci', 'cd', 'git', 'linux',
+  'docker', 'kubernetes', 'k8s', 'redis', 'postgres', 'postgresql', 'mysql', 'mongodb',
+  'python', 'java', 'javascript', 'typescript', 'react', 'next', 'nextjs', 'node', 'nodejs',
+  'aws', 'gcp', 'azure', 's3', 'lambda', 'kafka', 'rabbitmq', 'grpc', 'websocket', 'websockets',
+  'cache', 'caching', 'index', 'indexing', 'queue', 'queues', 'sharding', 'replication',
+  'latency', 'throughput', 'idempotency', 'idempotent', 'consistency', 'eventual', 'atomic',
+  'transaction', 'transactions', 'migration', 'migrations', 'middleware', 'webhook', 'webhooks',
+  'authentication', 'authorization', 'encryption', 'hash', 'hashing', 'rate', 'limiting',
+  'microservices', 'monolith', 'serverless', 'containers', 'container', 'orchestration',
+  'load', 'balancer', 'balancing', 'retry', 'retries', 'backoff', 'timeout', 'circuit',
+  'breaker', 'monitoring', 'observability', 'logging', 'metrics', 'testing', 'unit',
+  'integration', 'e2e', 'ci/cd', 'memory', 'cpu', 'disk', 'network', 'database', 'databases',
+  'schema', 'schemas', 'query', 'queries', 'optimizer', 'mutex', 'lock', 'locks', 'deadlock',
+  'concurrency', 'parallelism', 'async', 'synchronous', 'garbage', 'collection', 'compiler',
+  'runtime', 'browser', 'server', 'client', 'cdn', 'dns', 'proxy', 'reverse', 'tls',
+  'o(n)', 'o(log', 'big', 'complexity', 'algorithm', 'algorithms', 'data', 'structure',
+  'structures', 'stack', 'heap', 'tree', 'graph', 'hashmap', 'array', 'linked', 'list',
+  'design', 'pattern', 'patterns', 'solid', 'dry', 'refactoring', 'dependency', 'injection',
+  'system', 'architecture', 'scalability', 'availability', 'durability', 'partition', 'partitions',
+  'consensus', 'raft', 'paxos', 'cap', 'acid', 'base', 'etag', 'cache-control', 'cors', 'csrf',
+  'xss', 'sql injection', 'ssrf', 'jwt', 'token', 'tokens', 'session', 'sessions', 'cookie',
+  'cookies', 'csp', 'saml', 'oidc', 'openid', 'sso', 'mtls', 'ssh', 'vpn', 'cdn', 'cdn',
+]);
+
+const PROPER_NOUN_STOP = new Set([
+  'What', 'Which', 'How', 'Why', 'When', 'Where', 'Who', 'Given', 'Consider', 'Your', 'You',
+  'The', 'This', 'That', 'These', 'Those', 'If', 'In', 'On', 'At', 'For', 'With', 'From', 'To', 'By',
+  'Of', 'As', 'Or', 'And', 'But', 'Not', 'No', 'Yes', 'All', 'Any', 'One', 'Two', 'Three', 'Four', 'Five',
+  'A', 'An', 'Is', 'Are', 'Was', 'Were', 'Has', 'Have', 'Had', 'Do', 'Does', 'Did', 'Can', 'Could', 'Should',
+  'Would', 'Will', 'May', 'Might', 'Must', 'It', 'Its', 'Their', 'Our', 'Each', 'Both', 'Every', 'Most',
+  'Some', 'Many', 'Such', 'Here', 'There', 'Then', 'Thus', 'Since', 'Although', 'However', 'Therefore',
+  'First', 'Second', 'Third', 'Finally', 'Unlike', 'Using', 'Based', 'According', 'Compared', 'Instead',
+  'Rather', 'Also', 'Additionally', 'Moreover', 'After', 'Before', 'During', 'Under', 'Over', 'Between',
+  'While', 'Because', 'Suppose', 'Assume', 'Explain', 'Describe', 'Identify', 'Compare', 'State',
+  'Connect', 'Name', 'Give', 'Provide', 'Discuss', 'Justify', 'Outline', 'List', 'Define', 'Show',
+  'Calculate', 'Compute', 'Evaluate', 'Interpret', 'Apply', 'Select', 'Use', 'Derive', 'Relate',
+  'Link', 'Trace', 'Summarize', 'Summarise', 'Demonstrate', 'Illustrate', 'Argue', 'Defend', 'Contrast',
+  'Part', 'Step', 'Level', 'Option', 'Answer', 'True', 'False', 'Note', 'Example', 'Case',
+  'Scenario', 'System', 'Design', 'API', 'APIs', 'HTTP', 'HTTPS', 'REST', 'SQL', 'JSON', 'YAML',
+  'OAuth', 'JWT', 'UUID', 'TCP', 'TLS', 'SSL', 'DNS', 'CDN', 'CI', 'CD', 'AWS', 'GCP', 'S3',
+  'Docker', 'Kubernetes', 'Redis', 'PostgreSQL', 'MySQL', 'MongoDB', 'Python', 'Java',
+  'JavaScript', 'TypeScript', 'React', 'Next', 'Node', 'Git', 'Linux', 'Kafka', 'GraphQL',
+  'ACID', 'CAP', 'SOLID', 'DRY', 'HTML', 'CSS', 'URL', 'URI', 'SDK', 'CLI', 'CPU', 'RAM',
+  'I/O', 'CRUD', 'ETag', 'CORS', 'CSRF', 'XSS', 'SSRF', 'SSO', 'OIDC', 'SAML', 'gRPC',
+]);
+
+/** Common capitalized option/sentence vocabulary that is not a named entity or product. */
+const GENERIC_CAPITALIZED_WORDS = new Set([
+  'short', 'long', 'high', 'low', 'only', 'never', 'always', 'none', 'both', 'either', 'neither',
+  'all', 'some', 'most', 'more', 'less', 'better', 'best', 'worse', 'worst', 'fast', 'slow',
+  'direct', 'indirect', 'static', 'dynamic', 'simple', 'complex', 'internal', 'external',
+  'local', 'remote', 'public', 'private', 'manual', 'automatic', 'sync', 'async', 'batch',
+  'real', 'general', 'specific', 'correct', 'incorrect', 'valid', 'invalid', 'safe', 'unsafe',
+  'increase', 'decrease', 'reduce', 'avoid', 'allow', 'prevent', 'ensure', 'require', 'support',
+  'without', 'within', 'because', 'instead', 'however', 'therefore', 'since', 'although',
+  'multiply', 'divide', 'add', 'subtract', 'calculate', 'compute', 'convert', 'round',
+  'expected', 'correct', 'derivation', 'formula', 'hint', 'result', 'total', 'hence',
+]);
+
+/**
+ * Returns specific facts (numbers, named products/entities) appearing in generated content
+ * that are absent from the user's evidence corpus. Used to block hallucinations.
+ */
+export function detectUnsupportedSpecifics(
+  text: string,
+  corpus: string,
+  opts?: { isNumberAllowed?: (num: ParsedNumber) => boolean }
+): string[] {
+  if (!text) return [];
+  const corpusLower = corpus.toLowerCase();
+  const unsupported = new Set<string>();
+
+  for (const num of extractNumbers(text)) {
+    // Small structural numbers (1-4, step counts, percentages in generic definitions) are ignored.
+    if (num.value <= 4 && Number.isInteger(num.value) && !num.unit) continue;
+    if (!numbersOverlap(num.raw, corpus) && !(opts?.isNumberAllowed && opts.isNumberAllowed(num))) {
+      unsupported.add(num.raw);
+    }
+  }
+
+  const properNouns = text.match(/\b[A-Z][A-Za-z0-9+#._-]{2,}\b/g) || [];
+  for (const noun of new Set(properNouns)) {
+    const lower = noun.toLowerCase().replace(/[.,;:]+$/, '');
+    // All-caps acronyms (e.g. SKUs, CRUD, SLA) are domain vocabulary, not fabricated named entities.
+    if (/^[A-Z0-9+#._-]+s?$/.test(noun)) continue;
+    if (PROPER_NOUN_STOP.has(noun) || GENERAL_TECH_TERMS.has(lower) || GENERIC_CAPITALIZED_WORDS.has(lower)) continue;
+    if (!corpusLower.includes(lower)) unsupported.add(noun);
+  }
+  return [...unsupported];
+}
+
+/** Flags MCQ prompts whose negation makes the single correct answer ambiguous. */
+export function hasAmbiguousNegation(text: string): boolean {
+  const lower = normalizeForComparison(text);
+  const negations = (lower.match(/\b(not|except|least|never|false|incorrect)\b/g) || []).length;
+  return negations >= 2 || (/\b(not|except)\b/.test(lower) && /\b(always|never|only|all)\b/.test(lower));
+}
+
+// Suffix multipliers require a word boundary so "m" in "ms" or "b" in "by" are never treated as million/billion.
+// Single non-overlapping whitespace group avoids nested-quantifier backtracking on prose.
 const NUM_TOKEN_REGEX =
-  /(\$|€|£)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(k|m|b|bn|million|billion|thousand)?\s*(%|x|ms|s|sec|seconds?|min|minutes?|hrs?|hours?|gb|tb|mb|kb|qps|rps|req\/s|requests?|users?|events?\/sec|records?|rows?|ops\/s)?/gi;
+  /(\$|€|£)?[ \t]*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:[ \t]*(thousand|million|billion|bn|k|m|b)\b|[ \t]*(%|req\/s|events?\/sec|ops\/s|requests?|records?|rows?|users?|milliseconds?|seconds?|minutes?|hours?|ms|sec|s|mins?|min|hrs?|hr|gb|mb|kb|tb|qps|rps|x)(?![a-zA-Z]))?/gi;
 
 export interface ParsedNumber {
   value: number;
@@ -202,13 +306,22 @@ export interface ParsedNumber {
   raw: string;
 }
 
-/** Extracts numeric values (with K/M/B and % multipliers) from claim text. */
+const NUMBER_CACHE_LIMIT = 400;
+const numberParseCache = new Map<string, ParsedNumber[]>();
+
+/** Extracts numeric values (with K/M/B and % multipliers) from claim text. Pure and memoized. */
 export function extractNumbers(text: string): ParsedNumber[] {
+  const cached = numberParseCache.get(text);
+  if (cached) return cached;
   const results: ParsedNumber[] = [];
   const regex = new RegExp(NUM_TOKEN_REGEX.source, 'gi');
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
-    const [raw, , intPart, fracPart, suffix, unit] = match;
+    const raw = match[0];
+    const intPart = match[2];
+    const fracPart = match[3];
+    const suffix = match[4];
+    const unit = match[5];
     if (!intPart) continue;
     let value = Number(`${intPart.replace(/,/g, '')}${fracPart ? '.' + fracPart : ''}`);
     if (!Number.isFinite(value)) continue;
@@ -218,6 +331,11 @@ export function extractNumbers(text: string): ParsedNumber[] {
     else if (s === 'b' || s === 'bn' || s === 'billion') value *= 1e9;
     results.push({ value, unit: (unit || '').toLowerCase(), raw: raw.trim() });
   }
+  if (numberParseCache.size >= NUMBER_CACHE_LIMIT) {
+    const oldest = numberParseCache.keys().next().value;
+    if (oldest !== undefined) numberParseCache.delete(oldest);
+  }
+  numberParseCache.set(text, results);
   return results;
 }
 

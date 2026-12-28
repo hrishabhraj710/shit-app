@@ -1,140 +1,127 @@
 ﻿'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import {
-  Sparkles,
-  ArrowRight,
-  ShieldCheck,
-  Cpu,
-  TrendingUp,
-  BrainCircuit,
-  CheckCircle,
-  HelpCircle,
-  FileCheck,
-  Zap,
+  ArrowRight, BrainCircuit, FileCheck, GitBranch, ShieldCheck, Target, TrendingUp, Zap,
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import FileUploadZone from '@/components/FileUploadZone';
+import { Badge, Card } from '@/components/ui';
+
+const FEATURES = [
+  {
+    Icon: FileCheck,
+    title: 'Grounded in your evidence',
+    description: 'Questions come from your uploaded resume, selected repositories, and verified code — never invented claims.',
+    tone: 'accent' as const,
+  },
+  {
+    Icon: BrainCircuit,
+    title: 'Five-level adaptive engine',
+    description: 'Foundation to Expert. Correct streaks raise difficulty; gaps trigger targeted remediation, never random trivia.',
+    tone: 'info' as const,
+  },
+  {
+    Icon: TrendingUp,
+    title: 'Trustworthy scoring',
+    description: 'Server-validated accuracy, base XP, and speed bonuses. Concept mastery outweighs guessing fast.',
+    tone: 'success' as const,
+  },
+];
 
 export default function LandingPage() {
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex flex-col text-neutral-900 selection:bg-violet-100 selection:text-violet-900">
+    <div className="min-h-screen flex flex-col bg-canvas text-ink selection:bg-accent-soft selection:text-accent-ink">
       <Navbar />
 
-      {/* HERO SECTION */}
-      <section className="relative overflow-hidden pt-16 pb-20 md:pt-24 md:pb-28">
-        {/* Subtle decorative background gradients */}
-        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[300px] bg-gradient-to-tr from-violet-200/40 via-blue-200/30 to-transparent blur-3xl -z-10 pointer-events-none rounded-full" />
-
+      <section className="pt-14 pb-16 sm:pt-20 sm:pb-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 text-center">
-          {/* Subtle badge */}
-          <div className="inline-flex items-center gap-2 rounded-full border border-neutral-200 bg-white/80 px-4 py-1.5 text-xs font-semibold text-neutral-800 shadow-2xs backdrop-blur-md mb-6">
-            <span className="flex h-2 w-2 rounded-full bg-violet-600 animate-pulse" />
-            <span>AI-Powered Adaptive Resume Defense Platform</span>
-          </div>
-
-          {/* Headline */}
-          <h1 className="text-4xl font-extrabold tracking-tight text-neutral-950 sm:text-6xl md:text-7xl">
-            Know your resume.{' '}
-            <span className="bg-gradient-to-r from-violet-600 via-blue-600 to-indigo-600 bg-clip-text text-transparent">
-              Own your interview.
-            </span>
+          <Badge tone="accent" dot className="mb-6 px-3 py-1">
+            Evidence-grounded adaptive interview practice
+          </Badge>
+          <h1 className="text-4xl font-bold tracking-tight text-ink sm:text-6xl">
+            Know your resume.
+            <span className="block text-accent">Own your interview.</span>
           </h1>
-
-          {/* Supporting text */}
-          <p className="mx-auto mt-6 max-w-2xl text-base sm:text-lg leading-relaxed text-neutral-600">
-            Turn your projects, skills, and experience into an adaptive learning experience. Understand
-            every claim on your resume before someone asks you about it.
+          <p className="mx-auto mt-5 max-w-2xl text-base sm:text-lg leading-relaxed text-ink-secondary">
+            Turn your projects, skills, and experience into a focused learning experience. Defend every claim
+            on your resume before someone asks you about it.
           </p>
-
-          {/* CTAs */}
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <a
               href="#upload"
-              className="flex w-full sm:w-auto items-center justify-center gap-2 rounded-2xl bg-neutral-950 px-7 py-3.5 text-sm font-bold text-white shadow-md transition-all hover:bg-violet-600 hover:shadow-lg hover:-translate-y-0.5"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-ink px-6 py-3 text-sm font-semibold text-white shadow-sm ui-transition hover:bg-accent"
             >
-              <span>Get Started</span>
-              <ArrowRight className="h-4 w-4" />
+              Get Started <ArrowRight className="h-4 w-4" />
             </a>
             <a
               href="#how-it-works"
-              className="flex w-full sm:w-auto items-center justify-center gap-2 rounded-2xl border border-neutral-200 bg-white px-7 py-3.5 text-sm font-semibold text-neutral-800 shadow-2xs hover:bg-neutral-50 transition-colors"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-border-bright bg-surface-1 px-6 py-3 text-sm font-semibold text-ink shadow-xs ui-transition hover:bg-surface-2"
             >
-              <span>How it works</span>
+              How it works
             </a>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-muted">
+            <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5 text-success" /> Read-only GitHub access</span>
+            <span className="inline-flex items-center gap-1.5"><Target className="h-3.5 w-3.5 text-accent" /> 85% MCQ-first, 5 levels</span>
+            <span className="inline-flex items-center gap-1.5"><Zap className="h-3.5 w-3.5 text-warning" /> Transparent XP breakdown</span>
           </div>
         </div>
 
-        {/* EMBEDDED UPLOAD ZONE */}
-        <div className="mt-14 px-4 sm:px-6 lg:px-8">
+        <div id="upload" className="mx-auto mt-12 max-w-4xl px-4 sm:px-6 lg:px-8 scroll-mt-20">
           <FileUploadZone />
         </div>
       </section>
 
-      {/* HOW IT WORKS SECTION */}
-      <section id="how-it-works" className="py-20 border-t border-neutral-200/80 bg-white">
+      <section id="how-it-works" className="scroll-mt-16 border-t border-border bg-surface-1 py-16 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-2xl mx-auto">
-            <span className="text-xs font-bold uppercase tracking-widest text-violet-600">
-              The Architecture
-            </span>
-            <h2 className="mt-2 text-3xl font-bold tracking-tight text-neutral-900 sm:text-4xl">
-              Engineered for Deep Resume Mastery
+          <div className="max-w-2xl">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">Built for depth</p>
+            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+              Practice that stays accountable to your work
             </h2>
-            <p className="mt-3 text-sm text-neutral-600">
-              Stop memorizing generic interview questions. Practice specifically against the exact code,
-              numbers, and architectures on your resume.
+            <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+              Every question has a source, a concept, and clear answer criteria. When evidence is thin,
+              SH!T labels it as a general concept assessment instead of inventing experience.
             </p>
           </div>
-
-          <div className="mt-14 grid grid-cols-1 md:grid-cols-3 gap-8">
-            {/* Feature 1 */}
-            <div className="rounded-2xl border border-neutral-200/80 bg-neutral-50/50 p-7 shadow-xs">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-violet-100 text-violet-600 mb-5">
-                <FileCheck className="h-6 w-6" />
-              </div>
-              <h3 className="text-lg font-bold text-neutral-900">Project-by-Project Isolation</h3>
-              <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-                Each project becomes its own standalone practice module. Never mix unrelated questions:
-                master one architecture completely before moving to the next.
+          <div className="mt-10 grid gap-5 md:grid-cols-3">
+            {FEATURES.map(({ Icon, title, description, tone }) => (
+              <Card key={title} hover>
+                <span className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border ${
+                  tone === 'accent' ? 'bg-accent-soft text-accent border-indigo-200'
+                    : tone === 'info' ? 'bg-info-soft text-info border-blue-200'
+                      : 'bg-success-soft text-success border-emerald-200'
+                }`}>
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <h3 className="mt-4 text-base font-semibold text-ink">{title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-ink-muted">{description}</p>
+              </Card>
+            ))}
+          </div>
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-surface-subtle p-5">
+            <div className="flex items-center gap-3">
+              <GitBranch className="h-5 w-5 text-ink-secondary" aria-hidden="true" />
+              <p className="text-sm text-ink-secondary">
+                <span className="font-semibold text-ink">Resume + GitHub cross-validation</span> classifies claims as verified, partially supported, unverified, or requiring clarification.
               </p>
             </div>
-
-            {/* Feature 2 */}
-            <div className="rounded-2xl border border-neutral-200/80 bg-neutral-50/50 p-7 shadow-xs">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-100 text-blue-600 mb-5">
-                <BrainCircuit className="h-6 w-6" />
-              </div>
-              <h3 className="text-lg font-bold text-neutral-900">Adaptive 5-Level Engine</h3>
-              <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-                Difficulty dynamically climbs from Foundation (definitions) to Expert (tradeoffs & failure scenarios).
-                3 consecutive correct answers level you up; repeated misses trigger remedial prerequisite concepts.
-              </p>
-            </div>
-
-            {/* Feature 3 */}
-            <div className="rounded-2xl border border-neutral-200/80 bg-neutral-50/50 p-7 shadow-xs">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600 mb-5">
-                <TrendingUp className="h-6 w-6" />
-              </div>
-              <h3 className="text-lg font-bold text-neutral-900">Quantitative Claim Validation</h3>
-              <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-                If your resume claims &quot;Processed 420K+ records with sub-50ms latency&quot;, the engine generates
-                rigorous mathematical and scaling questions to help you defend those exact numbers.
-              </p>
-            </div>
+            <Link href="/login?tab=signup" className="inline-flex items-center gap-1.5 text-sm font-semibold text-accent ui-transition hover:text-accent-hover shrink-0">
+              Create your account <ArrowRight className="h-4 w-4" />
+            </Link>
           </div>
         </div>
       </section>
 
-      {/* FOOTER */}
-      <footer className="mt-auto border-t border-neutral-200 bg-white py-8 text-center text-xs text-neutral-600">
-        <div className="mx-auto max-w-7xl px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+      <footer className="mt-auto border-t border-border bg-surface-1 py-7 text-xs text-ink-muted">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <span className="font-extrabold text-neutral-900">SH!T</span>
-            <span>· Adaptive Resume Analysis & Quiz Learning Platform</span>
+            <span className="font-bold text-ink">SH!T</span>
+            <span>· Adaptive Resume Analysis & Practice</span>
           </div>
-          <p>© 2026 SH!T. Engineered for technical excellence.</p>
+          <p>© 2026 SH!T. Built for technical clarity.</p>
         </div>
       </footer>
     </div>

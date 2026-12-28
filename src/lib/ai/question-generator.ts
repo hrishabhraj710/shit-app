@@ -25,7 +25,9 @@ import type { LLMTask } from './model-config';
 import { generatedQuestionSchema } from './schemas';
 import {
   coverageScore,
+  detectUnsupportedSpecifics,
   extractNumbers,
+  hasAmbiguousNegation,
   isDuplicateQuestion,
   normalizeWhitespace,
   seededRandom,
@@ -124,10 +126,19 @@ export function getProjectTopics(project: Project): string[] {
 export function getProjectCorpus(project: Project): string {
   const ec = project.extracted_content || {};
   const excerpts = (project.project_metadata?.document_excerpts || []).map((d) => d.excerpt).join('\n');
+  const meta = project.project_metadata as (Project['project_metadata'] & {
+    github_repo?: { full_name?: string; branch?: string; commit_sha?: string };
+    github_evidence?: Array<{ path?: string; excerpt?: string; kind?: string }>;
+  }) | undefined;
+  const ghLines = [
+    meta?.github_repo?.full_name,
+    ...(meta?.github_evidence || []).flatMap((ev) => [ev.path, ev.excerpt]),
+  ].filter(Boolean);
   return [
     project.title,
     project.category,
     project.description,
+    ...ghLines,
     ...(project.technologies || []),
     ...(ec.problem_statement ? [ec.problem_statement] : []),
     ...(ec.objective ? [ec.objective] : []),
@@ -438,22 +449,38 @@ function mcqFromFacts(
     clean(wrongTexts[1] || correctText),
     clean(wrongTexts[2] || correctText),
   ];
-  // Balance option lengths uniformly so the correct answer is never identifiable by length.
-  const sortedLengths = base.map((o) => o.length).sort((a, b) => a - b);
-  const targetLength = Math.min(180, Math.max(36, Math.round((sortedLengths[1] + sortedLengths[2]) / 2)));
+  // Balance option lengths only enough to avoid length clues (min length stays well above max / 2.5).
+  const maxLength = Math.max(...base.map((o) => o.length));
+  const targetLength = Math.min(180, Math.max(16, Math.ceil(maxLength / 2.3) + 8));
   const balanced = base.map((o) => padOrTrim(o, targetLength));
   return shuffleOptions(balanced, 'A', seed);
 }
 
+function isNumericOption(text: string): boolean {
+  return /^\s*[$€£]?\s*[\d.,]+\s*(%|x|ms|s|sec|seconds?|min|minutes?|h|hrs?|hours?|gb|mb|kb|tb|qps|rps|req\/s|requests?|users?|records?|rows?)?\s*$/i.test(text);
+}
+
+/**
+ * Keeps options free of answer-length clues without appending robotic or mid-word-cut filler.
+ * Numeric options stay crisp (e.g. "48 %"); text options are only lifted when their length
+ * would otherwise fall below the 2.5x balance bound.
+ */
 function padOrTrim(text: string, targetLength: number): string {
-  const trimmed = truncate(text, targetLength);
-  if (trimmed.length >= targetLength - 8) return trimmed;
-  const filler = ' — grounded in the documented project details';
+  const trimmed = truncate(normalizeWhitespace(text), 180);
+  if (isNumericOption(trimmed) || trimmed.length >= targetLength - 8) return trimmed;
+  const phrases = [
+    ' in the documented project design',
+    ' based on the project context',
+    ' (per project details)',
+    ' (documented)',
+    ' in context',
+  ];
   let out = trimmed;
-  while (out.length < targetLength - 6) {
-    out += filler.slice(0, Math.min(filler.length, targetLength - out.length));
+  for (const phrase of phrases) {
+    if (out.length >= targetLength - 8) break;
+    out += phrase;
   }
-  return out;
+  return truncate(out, 180);
 }
 
 /** Build an MCQ whose distractors are grounded in the learner's own project (mismatched pairings), never absurd. */
@@ -496,8 +523,8 @@ function buildGroundedMcq(
         ]);
         const numericDistractors = distractorNumbers.slice(0, 3).map((n) => `${n}${target.unit ? ' ' + target.unit : ''}`);
         if (numericDistractors.length !== 3) continue;
-        const unit = target.unit ? ` (${target.unit})` : '';
-        const stem = `${prefix}For ${topic}: ${target.question.replace(/\(in[^)]*\)/, `(select the correct value${unit})`)}`;
+        const unitLabel = target.unit ? ` in ${target.unit}` : '';
+        const stem = `${prefix}For ${topic}: ${target.question.replace(/\s*\(in[^)]*\)\?$/, '')} (select the correct value${unitLabel})?`;
         if (isDuplicateQuestion(stem, history)) continue;
         const shuffled = mcqFromFacts(stem, `${expected}${target.unit ? ' ' + target.unit : ''}`, numericDistractors, `${seed}:num-mcq:${multiplier}`);
         return {
@@ -992,6 +1019,59 @@ function formatResponseForPrompt(response: UserResponse): string {
   return response.text || '';
 }
 
+/**
+ * Numerical hypothetical scenarios (e.g. "if capacity scales by 1.5x, what is the new value?")
+ * legitimately contain computed answers, plausible numeric distractors, and derivation steps
+ * calculated from stated base metrics rather than quoted verbatim from the resume.
+ */
+function isCalculationScenario(questionText: string): boolean {
+  return /\b(scales? by|increases? by|decreases? by|grows? by|downtime increases|suppose|assume)\b/i.test(questionText)
+    && /\b(new value|become|calculate|select the correct value)\b/i.test(questionText);
+}
+
+function derivedValueMatcher(corpus: string, questionText: string): (num: { value: number }) => boolean {
+  const base = Array.from(new Set([
+    ...extractNumbers(corpus).map((n) => n.value),
+    ...extractNumbers(questionText).map((n) => n.value),
+    100,
+  ])).filter((v) => Number.isFinite(v) && v > 0).slice(0, 80);
+  const allowed = new Set<number>();
+  for (const b of base) allowed.add(Number(b.toFixed(2)));
+
+  const promptFactors = Array.from(new Set(extractNumbers(questionText).map((n) => n.value).filter((v) => v > 0 && v <= 1000)));
+  const factors = Array.from(new Set([0.5, 0.8, 1.25, 1.5, 2, 2.5, 3, ...promptFactors]));
+  const round1 = new Set<number>();
+  for (const a of base) {
+    for (const f of factors) {
+      round1.add(Number((a * f).toFixed(2)));
+      if (f > 0) round1.add(Number((a / f).toFixed(2)));
+    }
+    round1.add(Number((100 - a).toFixed(2)));
+    round1.add(Number((a / 100).toFixed(4)));
+    round1.add(Number((a * 100).toFixed(2)));
+  }
+  for (const r of round1) {
+    allowed.add(r);
+    for (const f of [0.5, 0.8, 1.25, 2]) {
+      allowed.add(Number((r * f).toFixed(2)));
+    }
+  }
+  const list = [...allowed];
+  return (num) => list.some((v) => Math.abs(v - num.value) <= Math.max(0.02, Math.abs(v) * 0.001));
+}
+
+function groundingSpecificsCheck(draft: Pick<QuestionDraft, 'question_text' | 'options' | 'explanation' | 'rubric' | 'source_type' | 'evidence_status'>, corpus: string): string[] {
+  if (draft.source_type === 'general_knowledge' || draft.evidence_status === 'general') return [];
+  const claimedText = [
+    draft.question_text,
+    ...(draft.options || []),
+    draft.explanation || '',
+    ...(draft.rubric?.expected_points || []),
+  ].join(' ');
+  const derived = isCalculationScenario(draft.question_text) ? derivedValueMatcher(corpus, draft.question_text) : null;
+  return detectUnsupportedSpecifics(claimedText, corpus, derived ? { isNumberAllowed: derived } : undefined);
+}
+
 function groundGeneratedQuestion(
   draft: QuestionDraft,
   ctx: GenerateQuestionContext,
@@ -1018,6 +1098,12 @@ function groundGeneratedQuestion(
     }
   }
 
+  // Reject invented numbers, products or named entities claimed as user evidence.
+  const unsupported = groundingSpecificsCheck(draft, corpus);
+  if (unsupported.length > 0) {
+    return { ok: false, reason: `unsupported specific claim: ${unsupported.slice(0, 3).join(', ')}` };
+  }
+
   let evidenceStatus: EvidenceStatus = draft.evidence_status || 'inferred';
   if (evidenceStatus === 'verified' && !evidenceExcerpt) {
     evidenceStatus = 'resume_only';
@@ -1028,6 +1114,19 @@ function groundGeneratedQuestion(
   if (coverageScore(sourceReference, corpus) < 0.45) {
     sourceReference = `${project.title} — ${draft.topic}`;
     evidenceStatus = 'inferred';
+  }
+
+  // When evidence is insufficient, explicitly label a general conceptual assessment
+  // rather than presenting unsupported content as a claim about the candidate.
+  let sourceType = draft.source_type || 'implementation_detail';
+  if (
+    !evidenceExcerpt &&
+    coverageScore(draft.question_text, corpus) < 0.3 &&
+    (sourceType === 'resume_claim' || sourceType === 'implementation_detail' || sourceType === 'project_document')
+  ) {
+    sourceType = 'general_knowledge';
+    evidenceStatus = 'general';
+    sourceReference = 'General technical knowledge assessment (no project-specific evidence)';
   }
 
   const type = normalizeQuestionType(draft.question_type);
@@ -1086,6 +1185,16 @@ function groundGeneratedQuestion(
     // Fine; scenario types stay open.
   }
 
+  const ghMeta = project.project_metadata as (Project['project_metadata'] & {
+    github_repo?: { full_name?: string; branch?: string; commit_sha?: string };
+    github_evidence?: Array<{ id?: string; path?: string; excerpt?: string }>;
+  }) | undefined;
+  const matchedGh = (ghMeta?.github_evidence || []).filter(
+    (ev) => evidenceExcerpt && ev.excerpt && normalizeWhitespace(ev.excerpt).toLowerCase().includes(evidenceExcerpt.toLowerCase())
+  );
+  const evidenceIds = matchedGh.map((ev) => ev.id).filter((v): v is string => Boolean(v));
+  const repoRef = ghMeta?.github_repo;
+
   const question: QuestionDraft = {
     ...draft,
     question_type: type,
@@ -1095,9 +1204,14 @@ function groundGeneratedQuestion(
     explanation: normalizeWhitespace(draft.explanation || '') || rubric.expected_points.join(' '),
     topic: normalizeWhitespace(draft.topic || ctx.targetTopic || 'Project Architecture'),
     difficulty: Math.max(1, Math.min(5, ctx.targetDifficulty || draft.difficulty || 1)),
+    source_type: sourceType,
     source_reference: sourceReference,
     evidence_status: evidenceStatus,
     evidence_excerpt: evidenceExcerpt,
+    evidence_ids: evidenceIds.length ? evidenceIds : undefined,
+    repo_full_name: matchedGh.length ? repoRef?.full_name : undefined,
+    repo_branch: matchedGh.length ? repoRef?.branch : undefined,
+    repo_commit_sha: matchedGh.length ? repoRef?.commit_sha : undefined,
     rubric,
     generation_source: 'ai',
     mode: ctx.mode || 'adaptive',
@@ -1131,28 +1245,34 @@ export function validateQuestionDraft(
   if (ctx.blueprint && ctx.blueprint.response_format !== draft.response_format) {
     return { ok: false, reason: 'format misaligned with blueprint' };
   }
+  if (hasAmbiguousNegation(draft.question_text)) {
+    return { ok: false, reason: 'ambiguous negation in question' };
+  }
+  const unsupported = groundingSpecificsCheck(draft, getProjectCorpus(ctx.project));
+  if (unsupported.length > 0) return { ok: false, reason: `unsupported specific claim: ${unsupported.slice(0, 3).join(', ')}` };
+  if (!draft.explanation || draft.explanation.length < 12) return { ok: false, reason: 'missing explanation' };
   if (draft.response_format === 'multiple_choice') {
     const options = draft.options || [];
     if (options.length !== 4) return { ok: false, reason: 'MCQ requires four options' };
     if (!draft.correct_option || !['A', 'B', 'C', 'D'].includes(draft.correct_option)) return { ok: false, reason: 'missing answer key' };
     const normalized = options.map((o) => normalizeWhitespace(o).toLowerCase());
     if (new Set(normalized).size !== 4) return { ok: false, reason: 'duplicate options' };
-    if (normalized.some((o) => /all of the above|none of the above|both a and b/i.test(o))) return { ok: false, reason: 'ambiguous option' };
+    if (normalized.some((o) => /all of the above|none of the above|both a and b|both a and c|both b and c/i.test(o))) return { ok: false, reason: 'ambiguous option' };
     // Reject answer-length clues.
     const lengths = options.map((o) => o.trim().length);
     if (Math.max(...lengths) > Math.max(16, Math.min(...lengths) * 2.5)) return { ok: false, reason: 'option length clue' };
-    // Reject overlapping / repeated wording between distractors.
+    // Reject overlapping / repeated wording between distractors, including near-duplicate correct answer.
     for (let i = 0; i < normalized.length; i++) {
       for (let j = i + 1; j < normalized.length; j++) {
         const a = new Set(normalized[i].split(/\W+/).filter((w) => w.length > 3));
         const b = new Set(normalized[j].split(/\W+/).filter((w) => w.length > 3));
         if (a.size > 3 && b.size > 3) {
           const overlap = [...a].filter((w) => b.has(w)).length / new Set([...a, ...b]).size;
-          if (overlap >= 0.75) return { ok: false, reason: 'repeated option wording' };
+          if (overlap >= 0.72) return { ok: false, reason: 'repeated option wording' };
         }
+        if (similarity(normalized[i], normalized[j]) >= 0.72) return { ok: false, reason: 'near-duplicate option' };
       }
     }
-    if (!draft.explanation || draft.explanation.length < 12) return { ok: false, reason: 'missing explanation' };
   }
   if (draft.response_format === 'open_text') {
     // Typed answers stay short and specific; essays are not required.
@@ -1356,10 +1476,9 @@ export async function generateQuestionBatch(
     );
     results.forEach((res, offset) => {
       const index = start + offset;
-      const base = res.status === 'fulfilled' ? res.value : buildFallbackQuestion({ ...contexts[index], history: [...history] });
-      let draft = base;
+      let draft = res.status === 'fulfilled' ? res.value : buildFallbackQuestion({ ...contexts[index], history: [...history] });
       let validated = validateQuestionDraft(draft, contexts[index], history);
-      for (let retry = 1; retry <= 3 && !validated.ok && validated.reason === 'duplicate question'; retry++) {
+      for (let retry = 1; retry <= 5 && !validated.ok; retry++) {
         draft = buildFallbackQuestion({
           ...contexts[index],
           history: [...history],
@@ -1367,9 +1486,20 @@ export async function generateQuestionBatch(
         });
         validated = validateQuestionDraft(draft, contexts[index], history);
       }
-      drafts[index] = validated.ok && validated.question
-        ? validated.question
-        : buildFallbackQuestion({ ...contexts[index], history: [...history], seed: `${contexts[index].seed}:final` });
+      // Final safety net: only accept the fallback if it is not a duplicate of earlier items.
+      if (!validated.ok) {
+        let candidate = buildFallbackQuestion({ ...contexts[index], history: [...history], seed: `${contexts[index].seed}:final` });
+        for (let attempt = 0; attempt < 8 && isDuplicateQuestion(candidate.question_text, history); attempt++) {
+          candidate = buildFallbackQuestion({
+            ...contexts[index],
+            history: [...history],
+            seed: `${contexts[index].seed}:final:${attempt}`,
+          });
+        }
+        drafts[index] = candidate;
+      } else {
+        drafts[index] = validated.question!;
+      }
       history.push(drafts[index].question_text);
     });
   }

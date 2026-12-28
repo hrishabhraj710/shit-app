@@ -155,15 +155,122 @@ function evaluateMultipleChoice(params: EvaluateResponseParams): AnswerEvaluatio
   };
 }
 
+/** Canonical unit families for fair numeric equivalence (base unit factor). */
+const UNIT_FAMILIES: Record<string, { family: string; factor: number }> = {
+  ms: { family: 'time_ms', factor: 1 },
+  millisecond: { family: 'time_ms', factor: 1 },
+  milliseconds: { family: 'time_ms', factor: 1 },
+  s: { family: 'time_ms', factor: 1000 },
+  sec: { family: 'time_ms', factor: 1000 },
+  secs: { family: 'time_ms', factor: 1000 },
+  second: { family: 'time_ms', factor: 1000 },
+  seconds: { family: 'time_ms', factor: 1000 },
+  min: { family: 'time_ms', factor: 60_000 },
+  mins: { family: 'time_ms', factor: 60_000 },
+  minute: { family: 'time_ms', factor: 60_000 },
+  minutes: { family: 'time_ms', factor: 60_000 },
+  h: { family: 'time_ms', factor: 3_600_000 },
+  hr: { family: 'time_ms', factor: 3_600_000 },
+  hrs: { family: 'time_ms', factor: 3_600_000 },
+  hour: { family: 'time_ms', factor: 3_600_000 },
+  hours: { family: 'time_ms', factor: 3_600_000 },
+  b: { family: 'bytes', factor: 1 },
+  byte: { family: 'bytes', factor: 1 },
+  bytes: { family: 'bytes', factor: 1 },
+  kb: { family: 'bytes', factor: 1024 },
+  mb: { family: 'bytes', factor: 1024 ** 2 },
+  gb: { family: 'bytes', factor: 1024 ** 3 },
+  tb: { family: 'bytes', factor: 1024 ** 4 },
+  qps: { family: 'rate_per_s', factor: 1 },
+  rps: { family: 'rate_per_s', factor: 1 },
+  'req/s': { family: 'rate_per_s', factor: 1 },
+  '%': { family: 'ratio', factor: 0.01 },
+  percent: { family: 'ratio', factor: 0.01 },
+  percentage: { family: 'ratio', factor: 0.01 },
+  fraction: { family: 'ratio', factor: 1 },
+  ratio: { family: 'ratio', factor: 1 },
+  decimal: { family: 'ratio', factor: 1 },
+  probability: { family: 'ratio', factor: 1 },
+  x: { family: 'multiplier', factor: 1 },
+  'times': { family: 'multiplier', factor: 1 },
+};
+
+function unitInfo(rawUnit: string | undefined | null): { unit: string; family: string; factor: number } | null {
+  const unit = (rawUnit || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (!unit) return null;
+  const info = UNIT_FAMILIES[unit];
+  return info ? { unit, family: info.family, factor: info.factor } : null;
+}
+
+/**
+ * Parses a numeric answer from text and converts it into `specUnit` when the unit
+ * belongs to a known compatible family (e.g. `0.25 s` -> `250 ms`, `5%` -> `0.05` ratio).
+ * Explicit incompatible units (e.g. `%` when milliseconds are expected) are flagged.
+ */
+export function parseNumericAnswer(
+  raw: { numeric_value?: number; text?: string; unit?: string },
+  specUnit?: string
+): { value?: number; displayUnit: string; unitMismatch?: string } {
+  const targetUnitInfo = unitInfo(specUnit);
+  const specUnitLabel = (specUnit || raw.unit || '').trim();
+
+  const convert = (value: number, sourceUnitLabel: string, explicitUnit: boolean) => {
+    const src = unitInfo(sourceUnitLabel);
+    if (!explicitUnit || !src || !targetUnitInfo) {
+      return { value, displayUnit: specUnitLabel };
+    }
+    if (src.family !== targetUnitInfo.family) {
+      return { value, displayUnit: sourceUnitLabel, unitMismatch: `given in ${sourceUnitLabel}, but this question expects ${specUnit}` };
+    }
+    // Convert to base unit then into target unit factor.
+    return { value: (value * src.factor) / targetUnitInfo.factor, displayUnit: specUnitLabel };
+  };
+
+  if (typeof raw.numeric_value === 'number' && Number.isFinite(raw.numeric_value)) {
+    return convert(raw.numeric_value, raw.unit || '', Boolean(raw.unit?.trim()));
+  }
+
+  const text = raw.text || '';
+  if (!text.trim()) return { displayUnit: specUnitLabel };
+
+  const NUM = String.raw`([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)`;
+  const UNIT_RX = new RegExp(
+    `${NUM}\\s*(milliseconds?|seconds?|minutes?|hours?|percentage|percent|thousand|million|billion|req\\/s|bytes?|secs?|mins?|hrs?|sec|min|hr|ms|gb|mb|kb|tb|bn|mn|%|x|×|b|s|k|m)?(?![a-zA-Z])`,
+    'gi'
+  );
+  const candidates: Array<{ value: number; unit: string }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = UNIT_RX.exec(text)) !== null) {
+    let value = Number((match[1] || '').replace(/,/g, ''));
+    if (!Number.isFinite(value)) continue;
+    const rawU = (match[2] || '').toLowerCase();
+    let unit = rawU === '×' ? 'x' : rawU;
+    if (rawU === 'thousand' || rawU === 'k') { value *= 1e3; unit = ''; }
+    else if (rawU === 'million' || rawU === 'm' || rawU === 'mn') { value *= 1e6; unit = ''; }
+    else if (rawU === 'billion' || rawU === 'bn') { value *= 1e9; unit = ''; }
+    candidates.push({ value, unit });
+  }
+
+  if (candidates.length === 0) return { displayUnit: specUnitLabel };
+
+  // Prefer a candidate explicitly expressed in a unit compatible with the rubric unit.
+  const preferred =
+    (targetUnitInfo ? candidates.find((c) => unitInfo(c.unit)?.family === targetUnitInfo.family) : undefined) ||
+    candidates[0];
+  return convert(preferred.value, preferred.unit, Boolean(preferred.unit && unitInfo(preferred.unit)));
+}
+
 function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
   const { question, response, confidence } = params;
   const spec = question.rubric?.numeric;
-  const unit = spec?.unit || response.unit || '';
-  const value = response.numeric_value;
 
   if (!spec || !Number.isFinite(spec.expected)) {
     return evaluateOpenTextFallback(params, 'Question was missing a numeric answer key.');
   }
+
+  const parsed = parseNumericAnswer(response, spec.unit);
+  const unit = spec.unit || response.unit || '';
+  const value = parsed.value;
 
   const expected = spec.expected;
   const tolerance =
@@ -176,7 +283,7 @@ function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
   let diff: number | null = null;
   let inTolerance = false;
 
-  if (typeof value === 'number' && Number.isFinite(value)) {
+  if (typeof value === 'number' && Number.isFinite(value) && !parsed.unitMismatch) {
     diff = Math.abs(value - expected);
     inTolerance = diff <= tolerance + 1e-9;
     if (range && value >= Math.min(range[0], range[1]) - 1e-9 && value <= Math.max(range[0], range[1]) + 1e-9) {
@@ -191,12 +298,6 @@ function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
       else if (relativeError <= 0.5) score = 20;
       else score = 5;
     }
-  } else if (response.text) {
-    // Allow a number typed in free text (e.g. "1,050,000").
-    const parsed = Number(response.text.replace(/[, ]/g, ''));
-    if (Number.isFinite(parsed)) {
-      return evaluateNumerical({ ...params, response: { ...response, numeric_value: parsed } });
-    }
   }
 
   const isCorrect = inTolerance;
@@ -205,10 +306,12 @@ function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
   const dimension_scores = dimensionScoresFromScore(score, 'numeric');
 
   let incorrectPoint = '';
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+  if (parsed.unitMismatch) {
+    incorrectPoint = `Your answer uses an incompatible unit (${parsed.unitMismatch}).`;
+  } else if (typeof value !== 'number' || !Number.isFinite(value)) {
     incorrectPoint = 'No numeric answer was provided.';
   } else if (!inTolerance) {
-    incorrectPoint = `Your answer ${value}${unitSuffix} is off by ${Number((diff || 0).toFixed(2))}${unitSuffix}.`;
+    incorrectPoint = `Your answer ${Number(value.toFixed(4))}${unitSuffix} is off by ${Number((diff || 0).toFixed(2))}${unitSuffix}.`;
   }
 
   return {
@@ -218,7 +321,7 @@ function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
     dimension_scores,
     correct_points: inTolerance
       ? [`Correct calculation: ${expected}${unitSuffix} (within ±${Number(tolerance.toFixed(2))}${unitSuffix}).`]
-      : typeof value === 'number'
+      : typeof value === 'number' && !parsed.unitMismatch
         ? [`Your calculation followed a numeric approach; the target value is ${expected}${unitSuffix}.`]
         : [],
     missing_concepts: inTolerance
@@ -240,12 +343,69 @@ function evaluateNumerical(params: EvaluateResponseParams): AnswerEvaluation {
   };
 }
 
+const ANSWER_SYNONYM_PHRASES: Array<[RegExp, string]> = [
+  [/\brate[- ]limit(?:ing|s)?\b|\bthrottling\b/g, 'throttling'],
+  [/\bhorizontal\s+scal(?:ing|e)\b|\bscale[- ]out\b|\bscaling\s+out\b/g, 'horizontalscaling'],
+  [/\bvertical\s+scal(?:ing|e)\b|\bscale[- ]up\b|\bscaling\s+up\b/g, 'verticalscaling'],
+  [/\b(increase|increases|increased|increasing|raise|raises|raised|raising)\b/g, 'increase'],
+  [/\b(reduce|reduces|reduced|reducing|decrease|decreases|decreased|decreasing|lower|lowering|lowers)\b/g, 'reduce'],
+  [/\b(improve|improves|improved|improving|optimize|optimizes|optimized|optimizing|optimise|optimised)\b/g, 'improve'],
+  [/\b(prevent|prevents|preventing|prevented|avoid|avoids|avoiding|avoided|eliminate|eliminates)\b/g, 'prevent'],
+  [/\b(idempotency|idempotent)\b/g, 'idempotency'],
+  [/\b(fail[- ]?over|failovers)\b/g, 'failover'],
+  [/\b(replica|replicas|read[- ]?replica)\b/g, 'replica'],
+  [/\b(index|indexes|indices|indexing)\b/g, 'index'],
+];
+
+/** Normalizes unit spellings/conversions and common synonyms so fair equivalents match rubric terms. */
+export function canonicalizeForAnswerMatch(text: string): string {
+  let out = normalizeWhitespace(text || '').toLowerCase().replace(/−/g, '-');
+  // Canonicalize explicit numbers with compatible units (e.g. "0.25 s" -> "250ms", "2 MB" -> "2097152bytes").
+  out = out.replace(
+    /([+-]?\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|sec|s\b|minutes?|mins?|min|m\b|bytes?|b\b|kb|mb|gb|tb|%|percent)\b/g,
+    (_full, numStr: string, rawUnit: string) => {
+      const unit = rawUnit === 'm' ? 'min' : rawUnit;
+      const info = unitInfo(unit);
+      if (!info || (info.family !== 'time_ms' && info.family !== 'bytes' && info.family !== 'ratio')) {
+        return `${numStr} ${unit}`;
+      }
+      const base = Number(numStr) * info.factor;
+      const suffix = info.family === 'time_ms' ? 'ms' : info.family === 'bytes' ? 'bytes' : 'ratio';
+      return ` ${Number(base.toFixed(6))}${suffix} `;
+    }
+  );
+  for (const [pattern, replacement] of ANSWER_SYNONYM_PHRASES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** True when a concept appears in the candidate answer ONLY inside negated clauses. */
+function isConceptOnlyNegated(conceptTokens: string[], normalizedAnswer: string): boolean {
+  const primary = [...conceptTokens].sort((a, b) => b.length - a.length)[0];
+  if (!primary) return false;
+  const escaped = primary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp(`\\b${escaped}\\b`, 'g');
+  let match: RegExpExecArray | null;
+  let foundAny = false;
+  let affirmative = false;
+  while ((match = rx.exec(normalizedAnswer)) !== null) {
+    foundAny = true;
+    const before = normalizedAnswer.slice(Math.max(0, match.index - 28), match.index).split(/\s+/).filter(Boolean).slice(-4);
+    const after = normalizedAnswer.slice(match.index + primary.length, match.index + primary.length + 24).split(/\s+/).filter(Boolean).slice(0, 3);
+    const negatedBefore = before.some((w) => /^(not|never|no|without|neither|avoid|avoids|avoiding)$/i.test(w));
+    const negatedAfter = /^(is|are|was|were)?\s*(not|never)\b/i.test(after.join(' '));
+    if (!negatedBefore && !negatedAfter) affirmative = true;
+  }
+  return foundAny && !affirmative;
+}
+
 export function evaluateOpenTextFallback(
   params: EvaluateResponseParams,
   reasonNote?: string
 ): AnswerEvaluation {
   const { question, response, confidence } = params;
-  const answer = normalizeWhitespace(response.text || '');
+  const answer = canonicalizeForAnswerMatch(response.text || '');
   const words = answer ? answer.split(/\s+/).filter(Boolean) : [];
   const rubric = question.rubric;
   const expectedPoints = (rubric?.expected_points || []).filter(Boolean);
@@ -258,7 +418,8 @@ export function evaluateOpenTextFallback(
 
   if (words.length > 0) {
     for (const point of expectedPoints) {
-      const coverage = coverageScore(point, answer);
+      const normPoint = canonicalizeForAnswerMatch(point);
+      const coverage = coverageScore(normPoint, answer);
       if (coverage >= 0.45) matchedPoints.push(point);
       else missedPoints.push(point);
     }
@@ -267,24 +428,32 @@ export function evaluateOpenTextFallback(
     let matchedConcepts = 0;
     const missingConcepts: string[] = [];
     for (const concept of requiredConcepts) {
-      const tokens = tokenize(concept);
-      const hit = tokens.some((t) => answerTokens.has(t)) || coverageScore(concept, answer) >= 0.6;
+      const normConcept = canonicalizeForAnswerMatch(concept);
+      const tokens = tokenize(normConcept);
+      const hit =
+        (tokens.some((t) => answerTokens.has(t)) || coverageScore(normConcept, answer) >= 0.6) &&
+        !isConceptOnlyNegated(tokens, answer);
       if (hit) matchedConcepts += 1;
       else missingConcepts.push(concept);
     }
     const conceptCoverage = requiredConcepts.length > 0 ? matchedConcepts / requiredConcepts.length : 0;
-    const explanationCoverage = question.explanation ? Math.min(1, coverageScore(question.explanation, answer) * 1.4) : 0;
+    const explanationCoverage = question.explanation
+      ? Math.min(1, coverageScore(canonicalizeForAnswerMatch(question.explanation), answer) * 1.4)
+      : 0;
 
     const weights =
-      expectedPoints.length > 0
-        ? { points: 0.55, concepts: 0.25, explanation: 0.2 }
-        : requiredConcepts.length > 0
-          ? { points: 0, concepts: 0.6, explanation: 0.4 }
-          : { points: 0, concepts: 0, explanation: 1 };
+      expectedPoints.length > 0 && requiredConcepts.length > 0
+        ? { points: 0.6, concepts: 0.28, explanation: 0.12 }
+        : expectedPoints.length > 0
+          ? { points: 0.88, concepts: 0, explanation: 0.12 }
+          : requiredConcepts.length > 0
+            ? { points: 0, concepts: 0.88, explanation: 0.12 }
+            : { points: 0, concepts: 0, explanation: 1 };
 
     let raw = pointCoverage * weights.points + conceptCoverage * weights.concepts + explanationCoverage * weights.explanation;
-    // Depth / clarity bonus: a minimum substantive answer is required.
-    const lengthFactor = words.length < 6 ? 0.25 : words.length < 15 ? 0.7 : 1;
+    // Length gate only limits thin/partial answers; a concise answer covering all rubric criteria is never penalized for brevity.
+    const fullRubricMatch = expectedPoints.length > 0 && missedPoints.length === 0 && missingConcepts.length === 0;
+    const lengthFactor = fullRubricMatch ? 1 : words.length < 6 ? 0.3 : words.length < 12 ? 0.8 : 1;
     raw *= lengthFactor;
 
     // Fallback semantic-proxy: rubric wording can be an abstract instruction
@@ -302,8 +471,11 @@ export function evaluateOpenTextFallback(
     if (/^(idk|i don'?t know|no idea|pass|skip)\.?$/i.test(answer)) raw = 0;
     score = Math.max(0, Math.min(100, Math.round(raw * 100)));
 
-    if (missedPoints.length === 0 && expectedPoints.length > 0 && words.length >= 15) {
-      score = Math.max(score, 75);
+    if (missedPoints.length === 0 && expectedPoints.length > 0) {
+      score = Math.max(score, missingConcepts.length === 0 ? 82 : 75);
+    }
+    if (expectedPoints.length === 0 && requiredConcepts.length > 0 && missingConcepts.length === 0) {
+      score = Math.max(score, 78);
     }
 
     const missingConceptsOut = Array.from(new Set([...missingConcepts, ...missedPoints])).slice(0, 5);

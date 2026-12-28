@@ -1,7 +1,9 @@
 ﻿'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { Activity, AlertTriangle, Gauge, RefreshCw, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { Alert, Badge, Button, Card, CardHeader, Input, PageHeader, Skeleton } from '@/components/ui';
 
 type Metric = { name: string; value: number; unit?: string; threshold?: number; passed?: boolean; details?: string };
 type EvalReport = {
@@ -71,9 +73,13 @@ export default function AIQualityDashboard() {
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(true);
 
-  async function load(t = token) {
+  const load = useCallback(async (t = token) => {
+    setLoading(true);
     try {
-      const res = await fetch('/api/admin/ai-quality', { headers: t ? { 'x-ai-admin-token': t } : undefined, cache: 'no-store' });
+      const res = await fetch('/api/admin/ai-quality', {
+        headers: t ? { 'x-ai-admin-token': t } : undefined,
+        cache: 'no-store',
+      });
       const json = (await res.json()) as DashboardData & { error?: string };
       if (!res.ok) throw new Error(json.error || 'Failed to load');
       setData(json);
@@ -84,23 +90,22 @@ export default function AIQualityDashboard() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [token]);
 
   useEffect(() => {
-    async function initialLoad() {
-      try {
-        const res = await fetch('/api/admin/ai-quality', { cache: 'no-store' });
+    let cancelled = false;
+    fetch('/api/admin/ai-quality', { cache: 'no-store' })
+      .then(async (res) => {
         const json = (await res.json()) as DashboardData & { error?: string };
         if (!res.ok) throw new Error(json.error || 'Failed to load');
-        setData(json);
-        setError('');
-      } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : 'Failed to load');
-      } finally {
-        setLoading(false);
-      }
-    }
-    void initialLoad();
+        return json;
+      })
+      .then((json) => { if (!cancelled) { setData(json); setError(''); } })
+      .catch((e: unknown) => {
+        if (!cancelled) { setError(e instanceof Error ? e.message : 'Failed to load'); setData(null); }
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
   const summary = data?.observability?.summary;
@@ -112,236 +117,312 @@ export default function AIQualityDashboard() {
   const priority = (latest?.metrics || []).filter((m) => PRIORITY_METRICS.some((k) => m.name.toLowerCase().includes(k)));
 
   return (
-    <main className="min-h-screen bg-[#fafafa] px-4 sm:px-6 py-10 text-neutral-900">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-neutral-500">Admin · Server-authorized</p>
-            <h1 className="mt-2 text-3xl sm:text-4xl font-serif font-black tracking-tight">AI Quality Dashboard</h1>
-            <p className="mt-2 text-sm text-neutral-600">Measured runtime logs and eval reports only. Missing values mean not measured. No secrets or raw private answers shown.</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input value={token} onChange={(e) => setToken(e.target.value)} placeholder="Optional admin token"
-              aria-label="Admin token" className="rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm w-56" />
-            <button onClick={() => { setLoading(true); void load(); }} disabled={loading}
-              className="rounded-xl bg-neutral-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
-              {loading ? 'Refreshing…' : 'Refresh'}
-            </button>
-          </div>
-        </div>
+    <main className="min-h-screen flex flex-col bg-canvas text-ink">
+      <div className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+        <PageHeader
+          eyebrow="Admin · Server-authorized"
+          title="AI Quality Dashboard"
+          description="Measured runtime logs and eval reports only. Missing values mean not measured. No secrets or raw private answers shown."
+          actions={
+            <>
+              <Input
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Optional admin token"
+                aria-label="Admin token"
+                className="w-full sm:w-52"
+              />
+              <Button onClick={() => void load()} loading={loading}>
+                {!loading && <><RefreshCw className="h-4 w-4" /> Refresh</>}
+              </Button>
+            </>
+          }
+        />
 
-        {error && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}. If you are not an admin email session, set <code>AI_DASHBOARD_TOKEN</code> and enter it above.</div>}
+        {error && (
+          <Alert tone="warning" title="Authorization required">
+            {error} — set AI_DASHBOARD_TOKEN above or sign in with an authorized admin account.
+          </Alert>
+        )}
 
-        {/* Zero-cost policy + overall status */}
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card label="Eval status" value={latest ? (latest.summary?.passed ? 'PASS' : 'FAIL') : 'NOT MEASURED'}
-            sub={latest ? `Score ${latest.summary?.score ?? '-'}/100 · ${latest.suite}` : 'Run npm run eval'} />
-          <Card label="Requests logged" value={summary?.total ?? '-'}
-            sub={data?.zeroCost ? `Free: ${data.zeroCost.freeRequestsLogged} · Paid: ${data.zeroCost.paidRequestsLogged} · Blocked paid: ${data.zeroCost.blockedPaidRequestsLogged}` : undefined} />
-          <Card label="Success / fallback" value={summary ? `${summary.successRate}% / ${summary.fallbackRate}%` : '-'}
-            sub={summary ? `Avg latency ${summary.avgLatencyMs} ms · 429s: ${data?.zeroCost?.rateLimitErrors ?? 0} · Timeouts: ${data?.zeroCost?.timeoutErrors ?? 0}` : undefined} />
-          <Card label="Zero-cost policy" value={data?.zeroCost?.freeOnly ? 'FREE ONLY' : 'UNRESTRICTED'}
-            sub={`Paid models allowed: ${data?.zeroCost?.paidModelsAllowed ? 'yes' : 'no'} · Active: ${data?.zeroCost?.activeProvider || '-'}/${data?.zeroCost?.activeModel || '-'}`} />
-          <Card label="Usage / deterministic" value={`${data?.zeroCost?.totalTokens ?? summary?.totalTokens ?? 0} tokens`}
-            sub={`Est. cost: $${data?.zeroCost?.estimatedCostUsd ?? 0} · Deterministic fallback uses: ${data?.zeroCost?.deterministicFallbacks ?? 0}`} />
-        </section>
-
-        <Panel title="Provider Availability, Health & Per-Provider Metrics">
-          {!data?.providers?.availability?.length ? <Empty text="No provider policy data." /> : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead><tr className="border-b text-neutral-500"><th className="py-2">Provider</th><th>Key</th><th>Free $0</th><th>Active model</th><th>Reqs</th><th>OK / Fail</th><th>429 / TO</th><th>Fallbacks</th><th>Avg ms</th><th>Tokens</th><th>Est. cost</th><th>Circuit</th></tr></thead>
-                <tbody>
-                  {data.providers.availability.map((p) => {
-                    const m = data.providers?.metrics?.[p.provider];
-                    const h = (data.providers?.health || []).find((x) => x.provider === p.provider);
-                    return (
-                      <tr key={p.provider} className="border-b border-neutral-100">
-                        <td className="py-2 font-medium">{p.label || p.provider}<div className="text-[10px] text-neutral-500">{p.reason || 'Ready'}</div></td>
-                        <td>{p.configured ? 'configured' : 'missing'}</td>
-                        <td>{p.freeVerified ? 'verified' : 'not $0'}</td>
-                        <td>{p.activeModel}</td>
-                        <td>{m?.total ?? 0}</td>
-                        <td>{m?.successes ?? 0} / {m?.failures ?? 0}</td>
-                        <td>{m?.rateLimits ?? 0} / {m?.timeouts ?? 0}</td>
-                        <td>{m?.fallbackTriggers ?? 0}</td>
-                        <td>{m?.avgLatencyMs ?? '-'}</td>
-                        <td>{m?.totalTokens ?? 0}</td>
-                        <td>${m?.totalCostUsd ?? 0}</td>
-                        <td>{h?.circuitOpen ? 'OPEN' : 'closed'}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        {loading && !data ? (
+          <div className="space-y-6" role="status" aria-label="Loading AI quality dashboard">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}
             </div>
-          )}
-        </Panel>
+            <Skeleton className="h-64 rounded-2xl" />
+          </div>
+        ) : (
+          <>
+            {/* Zero-cost policy + overall status */}
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatBlock label="Eval status" value={latest ? (latest.summary?.passed ? 'PASS' : 'FAIL') : 'NOT MEASURED'}
+                sub={latest ? `Score ${latest.summary?.score ?? '-'}/100 · ${latest.suite}` : 'Run npm run eval'}
+                tone={latest ? (latest.summary?.passed ? 'success' : 'danger') : 'neutral'} />
+              <StatBlock label="Requests logged" value={summary?.total ?? '-'}
+                sub={data?.zeroCost ? `Free: ${data.zeroCost.freeRequestsLogged} · Paid: ${data.zeroCost.paidRequestsLogged} · Blocked paid: ${data.zeroCost.blockedPaidRequestsLogged}` : undefined} />
+              <StatBlock label="Success / fallback" value={summary ? `${summary.successRate}% / ${summary.fallbackRate}%` : '-'}
+                sub={summary ? `Avg latency ${summary.avgLatencyMs} ms · 429s: ${data?.zeroCost?.rateLimitErrors ?? 0} · Timeouts: ${data?.zeroCost?.timeoutErrors ?? 0}` : undefined} />
+              <StatBlock label="Zero-cost policy" value={data?.zeroCost?.freeOnly ? 'FREE ONLY' : 'UNRESTRICTED'}
+                sub={`Paid models allowed: ${data?.zeroCost?.paidModelsAllowed ? 'yes' : 'no'} · Active: ${data?.zeroCost?.activeProvider || '-'}/${data?.zeroCost?.activeModel || '-'}`}
+                tone={data?.zeroCost?.freeOnly ? 'success' : 'warning'} />
+              <StatBlock label="Usage / deterministic" value={`${data?.zeroCost?.totalTokens ?? summary?.totalTokens ?? 0} tokens`}
+                sub={`Est. cost: $${data?.zeroCost?.estimatedCostUsd ?? 0} · Deterministic fallback uses: ${data?.zeroCost?.deterministicFallbacks ?? 0}`} />
+            </section>
 
-        {alerts.length > 0 && <List title="Regression alerts (vs measured baseline)" items={alerts} tone="red" />}
+            <Panel title="Provider Availability, Health & Per-Provider Metrics" icon={Activity}>
+              {!data?.providers?.availability?.length ? <Empty text="No provider policy data." /> : (
+                <div className="overflow-x-auto">
+                  <DataTable columns={['Provider', 'Key', 'Free $0', 'Active model', 'Reqs', 'OK / Fail', '429 / TO', 'Fallbacks', 'Avg ms', 'Tokens', 'Est. cost', 'Circuit']}>
+                    {data.providers.availability.map((p) => {
+                      const m = data.providers?.metrics?.[p.provider];
+                      const h = (data.providers?.health || []).find((x) => x.provider === p.provider);
+                      return (
+                        <TableRow key={p.provider}>
+                          <TableCell>{p.label || p.provider}<div className="text-[10px] text-ink-muted">{p.reason || 'Ready'}</div></TableCell>
+                          <TableCell>{p.configured ? 'configured' : 'missing'}</TableCell>
+                          <TableCell>{p.freeVerified ? 'verified' : 'not $0'}</TableCell>
+                          <TableCell className="font-mono text-[11px]">{p.activeModel}</TableCell>
+                          <TableCell>{m?.total ?? 0}</TableCell>
+                          <TableCell>{m?.successes ?? 0} / {m?.failures ?? 0}</TableCell>
+                          <TableCell>{m?.rateLimits ?? 0} / {m?.timeouts ?? 0}</TableCell>
+                          <TableCell>{m?.fallbackTriggers ?? 0}</TableCell>
+                          <TableCell>{m?.avgLatencyMs ?? '-'}</TableCell>
+                          <TableCell>{m?.totalTokens ?? 0}</TableCell>
+                          <TableCell>${m?.totalCostUsd ?? 0}</TableCell>
+                          <TableCell><Badge tone={h?.circuitOpen ? 'danger' : 'success'}>{h?.circuitOpen ? 'OPEN' : 'closed'}</Badge></TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </DataTable>
+                </div>
+              )}
+            </Panel>
 
-        {/* Quality metrics */}
-        <section className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Key AI Quality Metrics (latest eval)">
-            {priority.length === 0 ? <Empty text="No metric breakdown in latest eval report." /> : <MetricTable metrics={priority} />}
-          </Panel>
-          <Panel title="Latest Eval Report">
-            {!latest ? <Empty text="No eval report found. Run npm run eval or npm run eval:regression." /> : (
-              <div className="space-y-3">
-                <p className="text-sm text-neutral-600">
-                  Suite: <b>{latest.suite}</b> · Dataset: {latest.datasetVersion || '-'} ({latest.datasetSize ?? '-'}) ·
-                  Score: <b>{latest.summary?.score ?? '-'}%</b> · {latest.summary?.passed ? 'PASS' : 'FAIL'}
-                  {latest.finishedAt ? ` · ${new Date(latest.finishedAt).toLocaleString()}` : ''}
+            {alerts.length > 0 && (
+              <Alert tone="danger" title={`Regression alerts (vs measured baseline)${alerts.length ? ` · ${alerts.length}` : ''}`}>
+                <ul className="list-disc pl-4 space-y-1">{alerts.map((a) => <li key={a}>{a}</li>)}</ul>
+              </Alert>
+            )}
+
+            {/* Quality metrics */}
+            <section className="grid gap-4 lg:grid-cols-2">
+              <Panel title="Key AI Quality Metrics (latest eval)" icon={Gauge}>
+                {priority.length === 0 ? <Empty text="No metric breakdown in latest eval report." /> : <MetricTable metrics={priority} />}
+              </Panel>
+              <Panel title="Latest Eval Report" icon={ShieldCheck}>
+                {!latest ? <Empty text="No eval report found. Run npm run eval or npm run eval:regression." /> : (
+                  <div className="space-y-3">
+                    <p className="text-sm text-ink-secondary">
+                      Suite: <b>{latest.suite}</b> · Dataset: {latest.datasetVersion || '-'} ({latest.datasetSize ?? '-'}) ·
+                      Score: <b>{latest.summary?.score ?? '-'}%</b> · {latest.summary?.passed ? 'PASS' : 'FAIL'}
+                      {latest.finishedAt ? ` · ${new Date(latest.finishedAt).toLocaleString()}` : ''}
+                    </p>
+                    <MetricTable metrics={latest.metrics || []} />
+                    {(latest.summary?.criticalFailures?.length || 0) > 0 && <List title="Critical failures" items={latest.summary!.criticalFailures} tone="danger" />}
+                    {(latest.summary?.warnings?.length || 0) > 0 && <List title="Warnings" items={latest.summary!.warnings} tone="warning" />}
+                    {(latest.limitations?.length || 0) > 0 && <List title="Limitations" items={latest.limitations!} tone="warning" />}
+                  </div>
+                )}
+              </Panel>
+            </section>
+
+            {/* Repeated-run stats / baseline */}
+            <section className="grid gap-4 lg:grid-cols-2">
+              <Panel title="Repeated-Run Statistics (mean / stddev / 95% CI)">
+                {!stats || Object.keys(stats).length === 0 ? <Empty text="No repeated-run statistics. Run EVAL_REPEATS=5 npm run eval." /> : (
+                  <div className="overflow-auto">
+                    <DataTable columns={['Metric', 'Samples', 'Mean', 'Std dev', '95% CI']}>
+                      {Object.entries(stats).map(([name, s]) => (
+                        <TableRow key={name}>
+                          <TableCell>{name}</TableCell><TableCell>{s.samples}</TableCell><TableCell>{s.mean}</TableCell>
+                          <TableCell>{s.stdDev}</TableCell><TableCell>[{s.ci95?.[0]}, {s.ci95?.[1]}]</TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
+                )}
+              </Panel>
+              <Panel title="Measured Baseline / Regression Reference">
+                {!baseline ? <Empty text="No baseline.json found." /> : (
+                  <div className="space-y-3">
+                    <p className="text-xs text-ink-secondary">Baseline suite: <b>{baseline.suite}</b> · Score {baseline.summary?.score ?? '-'}/100 · {baseline.summary?.passed ? 'PASS' : 'FAIL'}</p>
+                    <MetricTable metrics={baseline.metrics || []} />
+                    <p className="text-[11px] text-ink-muted">Alerts: {alerts.length === 0 ? 'none vs baseline' : `${alerts.length} regression(s)`}</p>
+                  </div>
+                )}
+              </Panel>
+            </section>
+
+            {/* Model leaderboard & availability */}
+            <Panel title="Model Availability & Quality Leaderboard (measured only)">
+              {!data?.modelLeaderboard || data.modelLeaderboard.length === 0 ? <Empty text="No configured models." /> : (
+                <div className="overflow-x-auto">
+                  <DataTable columns={['Provider / Model', 'Pricing', 'Availability', 'Reqs', 'Success', 'Fallback', 'Avg ms', 'Tokens', 'Cost USD']}>
+                    {data.modelLeaderboard.map((m) => (
+                      <TableRow key={`${m.provider}/${m.model}`}>
+                        <TableCell>{m.provider}/{m.model}</TableCell>
+                        <TableCell>{m.pricingTier}</TableCell>
+                        <TableCell>
+                          <Badge tone={m.availability === 'observed' || m.availability === 'available' ? 'success' : 'warning'}>{m.availability}</Badge>
+                          {m.probeError ? <span className="ml-1 text-[10px] text-ink-muted">{m.probeError}</span> : null}
+                        </TableCell>
+                        <TableCell>{m.measuredRequests}</TableCell>
+                        <TableCell>{m.successRate === null ? '-' : `${m.successRate}%`}</TableCell>
+                        <TableCell>{m.fallbackRate === null ? '-' : `${m.fallbackRate}%`}</TableCell>
+                        <TableCell>{m.avgLatencyMs ?? '-'}</TableCell>
+                        <TableCell>{m.totalTokens ?? '-'}</TableCell>
+                        <TableCell>{m.totalCostUsd ?? '-'}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                </div>
+              )}
+              {data?.benchmark && (
+                <p className="mt-3 text-[11px] text-ink-muted">
+                  Last model benchmark: {new Date(data.benchmark.createdAt).toLocaleString()} · {data.benchmark.models.filter((m) => m.connected).length}/{data.benchmark.models.length} reachable · {data.benchmark.note}
                 </p>
-                <MetricTable metrics={latest.metrics || []} />
-                {(latest.summary?.criticalFailures?.length || 0) > 0 && <List title="Critical failures" items={latest.summary!.criticalFailures} tone="red" />}
-                {(latest.summary?.warnings?.length || 0) > 0 && <List title="Warnings" items={latest.summary!.warnings} tone="amber" />}
-                {(latest.limitations?.length || 0) > 0 && <List title="Limitations" items={latest.limitations!} tone="amber" />}
-              </div>
-            )}
-          </Panel>
-        </section>
+              )}
+            </Panel>
 
-        {/* Repeated-run stats / baseline */}
-        <section className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Repeated-Run Statistics (mean / stddev / 95% CI)">
-            {!stats || Object.keys(stats).length === 0 ? <Empty text="No repeated-run statistics. Run EVAL_REPEATS=5 npm run eval." /> : (
-              <div className="overflow-auto">
-                <table className="w-full text-left text-xs">
-                  <thead><tr className="border-b text-neutral-500"><th className="py-2">Metric</th><th>Samples</th><th>Mean</th><th>Std dev</th><th>95% CI</th></tr></thead>
-                  <tbody>
-                    {Object.entries(stats).map(([name, s]) => (
-                      <tr key={name} className="border-b border-neutral-100"><td className="py-2 font-medium">{name}</td><td>{s.samples}</td><td>{s.mean}</td><td>{s.stdDev}</td><td>[{s.ci95?.[0]}, {s.ci95?.[1]}]</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
-          <Panel title="Measured Baseline / Regression Reference">
-            {!baseline ? <Empty text="No baseline.json found." /> : (
-              <div className="space-y-3">
-                <p className="text-xs text-neutral-600">Baseline suite: <b>{baseline.suite}</b> · Score {baseline.summary?.score ?? '-'}/100 · {baseline.summary?.passed ? 'PASS' : 'FAIL'}</p>
-                <MetricTable metrics={baseline.metrics || []} />
-                <p className="text-[11px] text-neutral-500">Alerts: {alerts.length === 0 ? 'none vs baseline' : `${alerts.length} regression(s)`}</p>
-              </div>
-            )}
-          </Panel>
-        </section>
+            {/* Task & request observability */}
+            <section className="grid gap-4 lg:grid-cols-2">
+              <Panel title="Task Performance & Fallback Frequency (observed)">
+                {!summary?.byTask || Object.keys(summary.byTask).length === 0 ? <Empty text="No task observations yet." /> : (
+                  <div className="overflow-auto">
+                    <DataTable columns={['Task', 'Reqs', 'Success', 'Fallback', 'Avg ms', 'Avg tokens']}>
+                      {Object.entries(summary.byTask).map(([task, v]) => (
+                        <TableRow key={task}>
+                          <TableCell>{task}</TableCell><TableCell>{v.total}</TableCell><TableCell>{v.successRate}%</TableCell>
+                          <TableCell>{v.fallbackRate}%</TableCell><TableCell>{v.avgLatencyMs}</TableCell><TableCell>{v.avgTokens}</TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
+                )}
+              </Panel>
+              <Panel title="Recent Requests (privacy-safe)">
+                {!data?.observability?.recent?.length ? <Empty text="No logs yet." /> : (
+                  <div className="overflow-auto max-h-96">
+                    <DataTable columns={['Time', 'Task', 'Model', 'ms', 'OK', 'Fallback']}>
+                      {data.observability.recent.map((l) => (
+                        <TableRow key={l.id}>
+                          <TableCell className="whitespace-nowrap">{new Date(l.startedAt).toLocaleString()}</TableCell>
+                          <TableCell>{l.task}</TableCell><TableCell>{l.provider}/{l.model}</TableCell>
+                          <TableCell>{l.latencyMs}</TableCell><TableCell>{l.success ? 'yes' : 'no'}</TableCell>
+                          <TableCell>{l.fallbackUsed ? 'yes' : 'no'}</TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
+                )}
+              </Panel>
+            </section>
 
-        {/* Model leaderboard & availability */}
-        <Panel title="Model Availability & Quality Leaderboard (measured only)">
-          {!data?.modelLeaderboard || data.modelLeaderboard.length === 0 ? <Empty text="No configured models." /> : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead><tr className="border-b text-neutral-500"><th className="py-2">Provider / Model</th><th>Pricing</th><th>Availability</th><th>Reqs</th><th>Success</th><th>Fallback</th><th>Avg ms</th><th>Tokens</th><th>Cost USD</th></tr></thead>
-                <tbody>
-                  {data.modelLeaderboard.map((m) => (
-                    <tr key={`${m.provider}/${m.model}`} className="border-b border-neutral-100">
-                      <td className="py-2 font-medium">{m.provider}/{m.model}</td>
-                      <td>{m.pricingTier}</td>
-                      <td><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${m.availability === 'observed' || m.availability === 'available' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{m.availability}</span>{m.probeError ? <span className="ml-1 text-[10px] text-neutral-500">{m.probeError}</span> : null}</td>
-                      <td>{m.measuredRequests}</td>
-                      <td>{m.successRate === null ? '-' : `${m.successRate}%`}</td>
-                      <td>{m.fallbackRate === null ? '-' : `${m.fallbackRate}%`}</td>
-                      <td>{m.avgLatencyMs ?? '-'}</td>
-                      <td>{m.totalTokens ?? '-'}</td>
-                      <td>{m.totalCostUsd ?? '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {data?.benchmark && (
-            <p className="mt-3 text-[11px] text-neutral-500">
-              Last model benchmark: {new Date(data.benchmark.createdAt).toLocaleString()} · {data.benchmark.models.filter((m) => m.connected).length}/{data.benchmark.models.length} reachable · {data.benchmark.note}
-            </p>
-          )}
-        </Panel>
+            {/* Evaluation history & routing config */}
+            <section className="grid gap-4 lg:grid-cols-2">
+              <Panel title="Evaluation History">
+                {history.length === 0 ? <Empty text="No eval history yet." /> : (
+                  <div className="overflow-auto max-h-80">
+                    <DataTable columns={['Time', 'Suite', 'Score', 'Status', 'Mode']}>
+                      {history.map((r) => (
+                        <TableRow key={r.id}>
+                          <TableCell className="whitespace-nowrap">{new Date(r.finishedAt || r.startedAt || r.id).toLocaleString()}</TableCell>
+                          <TableCell>{r.suite}</TableCell><TableCell>{r.summary?.score ?? '-'}</TableCell>
+                          <TableCell><Badge tone={r.summary?.passed ? 'success' : 'danger'}>{r.summary?.passed ? 'PASS' : 'FAIL'}</Badge></TableCell>
+                          <TableCell>{String(r.execution?.mode || r.execution?.executionMode || 'recorded')}</TableCell>
+                        </TableRow>
+                      ))}
+                    </DataTable>
+                  </div>
+                )}
+              </Panel>
+              <Panel title="Model Routing Config (effective, policy-filtered)">
+                <pre className="overflow-auto rounded-lg bg-surface-2 border border-border p-3 text-xs max-h-80 text-ink-secondary">{JSON.stringify(data?.routing || {}, null, 2)}</pre>
+              </Panel>
+            </section>
 
-        {/* Task & request observability */}
-        <section className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Task Performance & Fallback Frequency (observed)">
-            {!summary?.byTask || Object.keys(summary.byTask).length === 0 ? <Empty text="No task observations yet." /> : (
-              <div className="overflow-auto">
-                <table className="w-full text-left text-xs">
-                  <thead><tr className="border-b text-neutral-500"><th className="py-2">Task</th><th>Reqs</th><th>Success</th><th>Fallback</th><th>Avg ms</th><th>Avg tokens</th></tr></thead>
-                  <tbody>
-                    {Object.entries(summary.byTask).map(([task, v]) => (
-                      <tr key={task} className="border-b border-neutral-100"><td className="py-2 font-medium">{task}</td><td>{v.total}</td><td>{v.successRate}%</td><td>{v.fallbackRate}%</td><td>{v.avgLatencyMs}</td><td>{v.avgTokens}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
-          <Panel title="Recent Requests (privacy-safe)">
-            {!data?.observability?.recent?.length ? <Empty text="No logs yet." /> : (
-              <div className="overflow-auto max-h-96">
-                <table className="w-full text-left text-xs">
-                  <thead><tr className="border-b text-neutral-500"><th className="py-2">Time</th><th>Task</th><th>Model</th><th>ms</th><th>OK</th><th>Fallback</th></tr></thead>
-                  <tbody>
-                    {data.observability.recent.map((l) => (
-                      <tr key={l.id} className="border-b border-neutral-100"><td className="py-2 whitespace-nowrap">{new Date(l.startedAt).toLocaleString()}</td><td>{l.task}</td><td>{l.provider}/{l.model}</td><td>{l.latencyMs}</td><td>{l.success ? 'yes' : 'no'}</td><td>{l.fallbackUsed ? 'yes' : 'no'}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
-        </section>
-
-        {/* Evaluation history & routing config */}
-        <section className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Evaluation History">
-            {history.length === 0 ? <Empty text="No eval history yet." /> : (
-              <div className="overflow-auto max-h-80">
-                <table className="w-full text-left text-xs">
-                  <thead><tr className="border-b text-neutral-500"><th className="py-2">Time</th><th>Suite</th><th>Score</th><th>Status</th><th>Mode</th></tr></thead>
-                  <tbody>
-                    {history.map((r) => (
-                      <tr key={r.id} className="border-b border-neutral-100">
-                        <td className="py-2 whitespace-nowrap">{new Date(r.finishedAt || r.startedAt || r.id).toLocaleString()}</td>
-                        <td>{r.suite}</td><td>{r.summary?.score ?? '-'}</td>
-                        <td>{r.summary?.passed ? 'PASS' : 'FAIL'}</td>
-                        <td>{String(r.execution?.mode || r.execution?.executionMode || 'recorded')}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
-          <Panel title="Model Routing Config (effective, policy-filtered)">
-            <pre className="overflow-auto rounded-lg bg-neutral-50 p-3 text-xs max-h-80">{JSON.stringify(data?.routing || {}, null, 2)}</pre>
-          </Panel>
-        </section>
-
-        <Panel title="Limitations / Honesty">
-          <ul className="list-disc pl-5 text-sm text-neutral-700 space-y-1">
-            {(latest?.limitations || ['Run evals to generate measured quality reports.']).map((l) => <li key={l}>{l}</li>)}
-            {(data?.notes || []).map((n) => <li key={n}>{n}</li>)}
-          </ul>
-        </Panel>
+            <Panel title="Limitations / Honesty" icon={AlertTriangle}>
+              <ul className="list-disc pl-5 text-sm text-ink-secondary space-y-1">
+                {(latest?.limitations || ['Run evals to generate measured quality reports.']).map((l) => <li key={l}>{l}</li>)}
+                {(data?.notes || []).map((n) => <li key={n}>{n}</li>)}
+              </ul>
+            </Panel>
+          </>
+        )}
       </div>
     </main>
   );
 }
 
-function Card({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
-  return <div className="rounded-2xl border border-neutral-200 bg-white p-4"><div className="text-xs font-semibold uppercase tracking-wide text-neutral-500">{label}</div><div className="mt-2 text-2xl font-bold">{value}</div>{sub && <div className="mt-1 text-[11px] text-neutral-600">{sub}</div>}</div>;
+function StatBlock({ label, value, sub, tone = 'accent' }: { label: string; value: string | number; sub?: string; tone?: 'accent' | 'success' | 'danger' | 'warning' | 'neutral' }) {
+  const toneColor = { accent: 'text-accent', success: 'text-success', danger: 'text-danger', warning: 'text-warning', neutral: 'text-ink' }[tone];
+  return (
+    <Card padded={false} className="p-4">
+      <p className="text-xs font-semibold tracking-tight text-ink-muted">{label}</p>
+      <p className={`mt-2 text-2xl font-bold tracking-tight tabular-nums ${toneColor}`}>{value}</p>
+      {sub && <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">{sub}</p>}
+    </Card>
+  );
 }
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="rounded-2xl border border-neutral-200 bg-white p-5"><h2 className="mb-4 text-sm font-bold uppercase tracking-wide text-neutral-700">{title}</h2>{children}</section>;
+
+function Panel({ title, icon: Icon, children }: { title: string; icon?: LucideIcon; children: ReactNode }) {
+  return (
+    <Card>
+      <CardHeader title={title} icon={Icon} />
+      <div className="mt-4">{children}</div>
+    </Card>
+  );
 }
-function Empty({ text }: { text: string }) { return <p className="text-sm text-neutral-500">{text}</p>; }
+
+function Empty({ text }: { text: string }) { return <p className="text-sm text-ink-muted">{text}</p>; }
+
+function DataTable({ columns, children }: { columns: string[]; children: ReactNode }) {
+  return (
+    <table className="w-full text-left text-xs">
+      <thead><tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+        {columns.map((c) => <th key={c} className="py-2 pr-3 whitespace-nowrap">{c}</th>)}
+      </tr></thead>
+      <tbody>{children}</tbody>
+    </table>
+  );
+}
+
+function TableRow({ children }: { children: ReactNode }) {
+  return <tr className="border-b border-border last:border-0 hover:bg-surface-subtle">{children}</tr>;
+}
+
+function TableCell({ children, className }: { children: ReactNode; className?: string }) {
+  return <td className={`py-2 pr-3 align-top ${className || ''}`}>{children}</td>;
+}
+
 function MetricTable({ metrics }: { metrics: Metric[] }) {
-  return <div className="overflow-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b text-neutral-500"><th className="py-2">Metric</th><th>Value</th><th>Target</th><th>Status</th><th>Details</th></tr></thead><tbody>{metrics.map((m) => (
-    <tr key={m.name} className="border-b border-neutral-100"><td className="py-2 font-medium">{m.name}</td><td>{m.value}{m.unit || ''}</td><td>{m.threshold ?? '-'}{m.unit || ''}</td><td>{m.passed === undefined ? '-' : m.passed ? 'PASS' : 'FAIL'}</td><td>{m.details || ''}</td></tr>
-  ))}</tbody></table></div>;
+  return (
+    <div className="overflow-auto">
+      <table className="w-full text-left text-xs">
+        <thead><tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <th className="py-2">Metric</th><th>Value</th><th>Target</th><th>Status</th><th>Details</th>
+        </tr></thead>
+        <tbody>
+          {metrics.map((m) => (
+            <tr key={m.name} className="border-b border-border last:border-0 hover:bg-surface-subtle">
+              <td className="py-2 font-medium text-ink">{m.name}</td>
+              <td>{m.value}{m.unit || ''}</td>
+              <td>{m.threshold ?? '-'}{m.unit || ''}</td>
+              <td>{m.passed === undefined ? '-' : <Badge tone={m.passed ? 'success' : 'danger'}>{m.passed ? 'PASS' : 'FAIL'}</Badge>}</td>
+              <td className="text-ink-muted">{m.details || ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
-function List({ title, items, tone }: { title: string; items: string[]; tone: 'red' | 'amber' }) {
-  const cls = tone === 'red' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800';
-  return <div className={`rounded-lg border p-3 text-sm ${cls}`}><div className="font-semibold mb-1">{title}</div><ul className="list-disc pl-5">{items.map((i) => <li key={i}>{i}</li>)}</ul></div>;
+
+function List({ title, items, tone }: { title: string; items: string[]; tone: 'danger' | 'warning' }) {
+  return (
+    <Alert tone={tone} title={title}>
+      <ul className="list-disc pl-4 space-y-1">{items.map((i) => <li key={i}>{i}</li>)}</ul>
+    </Alert>
+  );
 }

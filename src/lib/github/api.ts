@@ -87,14 +87,22 @@ export async function fetchRepoMeta(token: string, owner: string, repo: string):
   return (await res.json()) as { id: number; name: string; full_name: string; private: boolean; default_branch: string; owner: { login: string }; html_url?: string; description?: string | null; updated_at?: string; pushed_at?: string };
 }
 
-export async function fetchRepoTree(token: string, owner: string, repo: string, sha: string): Promise<Array<{ path: string; type: string; size?: number; sha?: string }>> {
+export async function fetchRepoTree(
+  token: string,
+  owner: string,
+  repo: string,
+  sha: string
+): Promise<{ tree: Array<{ path: string; type: string; size?: number; sha?: string }>; truncated: boolean }> {
   const res = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(sha)}?recursive=1`, {
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'shit-app', 'X-GitHub-Api-Version': '2022-11-28' },
     cache: 'no-store',
   });
   if (!res.ok) throw new Error(`GitHub tree fetch failed (${res.status})`);
-  const data = (await res.json().catch(() => ({}))) as { tree?: Array<{ path: string; type: string; size?: number; sha?: string }> };
-  return Array.isArray(data.tree) ? data.tree : [];
+  const data = (await res.json().catch(() => ({}))) as {
+    tree?: Array<{ path: string; type: string; size?: number; sha?: string }>;
+    truncated?: boolean;
+  };
+  return { tree: Array.isArray(data.tree) ? data.tree : [], truncated: Boolean(data.truncated) };
 }
 
 export async function fetchRepoFileText(token: string, owner: string, repo: string, path: string, ref: string): Promise<string | null> {

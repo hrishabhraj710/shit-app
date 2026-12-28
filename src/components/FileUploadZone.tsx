@@ -4,70 +4,53 @@ import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import GitHubProjectIngest from '@/components/GitHubProjectIngest';
 import {
-  UploadCloud,
-  FileText,
-  FileSpreadsheet,
-  X,
-  CheckCircle2,
-  AlertCircle,
-  Loader2,
-  Sparkles,
-  ArrowRight,
+  UploadCloud, FileText, FileSpreadsheet, X, Loader2,
+  Sparkles, ArrowRight, CheckCircle2,
 } from 'lucide-react';
+import { Alert, Badge, Button, Card, ProgressBar } from '@/components/ui';
 
 interface SelectedFile {
   id: string;
   file: File;
-  type: 'resume' | 'project';
   sizeFormatted: string;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function FileUploadZone() {
   const router = useRouter();
   const [resumeFile, setResumeFile] = useState<SelectedFile | null>(null);
   const [projectFiles, setProjectFiles] = useState<SelectedFile[]>([]);
+  const [resumeDragOver, setResumeDragOver] = useState(false);
+  const [projectDragOver, setProjectDragOver] = useState(false);
 
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processingStep, setProcessingStep] = useState<string>('');
+  const [processingStep, setProcessingStep] = useState('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
-  const [jobStage, setJobStage] = useState<{ status: string; stage: string; progress: number } | null>(null);
+  const [jobStage, setJobStage] = useState<{ status: string; stage: string; progress: number; error?: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const resumeInputRef = useRef<HTMLInputElement>(null);
   const projectInputRef = useRef<HTMLInputElement>(null);
 
-  const formatFileSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const acceptResume = (file: File | undefined) => {
+    if (!file) return;
+    setResumeFile({ id: `res-${Date.now()}`, file, sizeFormatted: formatFileSize(file.size) });
+    setErrorMessage(null);
   };
 
-  const handleResumeSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setResumeFile({
-        id: `res-${Date.now()}`,
-        file,
-        type: 'resume',
-        sizeFormatted: formatFileSize(file.size),
-      });
-      setErrorMessage(null);
-    }
-  };
-
-  const handleProjectFilesSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    const newFiles: SelectedFile[] = files.map((file, idx) => ({
+  const acceptProjects = (files: FileList | File[]) => {
+    const newFiles: SelectedFile[] = Array.from(files).map((file, idx) => ({
       id: `proj-${Date.now()}-${idx}`,
       file,
-      type: 'project',
       sizeFormatted: formatFileSize(file.size),
     }));
     setProjectFiles((prev) => [...prev, ...newFiles]);
-  };
-
-  const removeProjectFile = (id: string) => {
-    setProjectFiles((prev) => prev.filter((f) => f.id !== id));
+    setErrorMessage(null);
   };
 
   const handleUploadAndAnalyze = async () => {
@@ -85,11 +68,8 @@ export default function FileUploadZone() {
     try {
       const formData = new FormData();
       formData.append('resume', resumeFile.file);
-      projectFiles.forEach((f) => {
-        formData.append('project_files', f.file);
-      });
+      projectFiles.forEach((f) => formData.append('project_files', f.file));
 
-      // XHR exposes real upload byte progress; server-persisted job status drives processing stages.
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/upload');
       xhr.upload.onprogress = (e) => {
@@ -115,22 +95,28 @@ export default function FileUploadZone() {
       }
 
       setUploadPct(100);
-      setProcessingStep('Processing complete. Opening your dashboard…');
+      setProcessingStep('Finalizing analysis…');
       const jobId = uploaded.jobId;
       if (jobId) {
-        // Confirm the persisted terminal job state before navigating.
-        for (let i = 0; i < 12; i++) {
+        for (let i = 0; i < 20; i++) {
           const res = await fetch(`/api/upload/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
-          if (!res.ok) break;
-          const data = (await res.json()) as { job?: { status: string; stage: string; progress: number } };
-          const job = data.job;
-          if (!job) break;
-          setJobStage({ status: job.status, stage: job.stage, progress: job.progress });
-          if (job.status === 'completed' || job.status === 'failed') break;
+          if (res.ok) {
+            const data = (await res.json()) as { job?: { status: string; stage: string; progress: number; error?: string } };
+            const job = data.job;
+            if (job) {
+              setJobStage(job);
+              setProcessingStep(job.stage || 'Analyzing…');
+              if (job.status === 'failed') {
+                throw new Error(job.error || 'Analysis failed. Your prior data is intact — please retry.');
+              }
+              if (job.status === 'completed') break;
+            }
+          }
           await new Promise((r) => setTimeout(r, 400));
         }
       }
 
+      setProcessingStep('Processing complete. Opening your dashboard…');
       router.push('/dashboard');
       router.refresh();
     } catch (err: unknown) {
@@ -140,192 +126,190 @@ export default function FileUploadZone() {
   };
 
   return (
-    <div id="upload" className="w-full max-w-3xl mx-auto rounded-3xl border border-neutral-200/80 bg-white/90 p-6 sm:p-8 shadow-xl backdrop-blur-md">
-      <div className="text-center">
-        <div className="inline-flex items-center gap-2 rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 border border-violet-100 mb-3">
-          <Sparkles className="h-3.5 w-3.5 text-violet-500" />
-          <span>Multi-Format Document Ingestion</span>
-        </div>
-        <h2 className="text-2xl font-bold tracking-tight text-neutral-900 sm:text-3xl">
-          Upload Your Resume & Project Docs
-        </h2>
-        <p className="mt-2 text-sm text-neutral-600">
-          Supported formats: PDF, DOCX, TXT, CSV, XLSX. Each project will become an interactive practice module.
-        </p>
-      </div>
-
-      <div className="mt-8 space-y-6">
-        {/* RESUME UPLOAD SECTION */}
-        <div className="rounded-2xl border border-neutral-200/80 bg-neutral-50/50 p-5">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
-              1. Primary Resume <span className="text-rose-500">*</span>
-            </span>
-            <span className="text-[11px] text-neutral-600">PDF, DOCX, TXT</span>
-          </div>
-
-          {!resumeFile ? (
-            <div
-              onClick={() => resumeInputRef.current?.click()}
-              className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-neutral-300 bg-white p-6 cursor-pointer hover:border-violet-500 hover:bg-violet-50/20 transition-all text-center"
-            >
-              <UploadCloud className="h-8 w-8 text-neutral-400 mb-2" />
-              <p className="text-sm font-semibold text-neutral-800">
-                Click to browse or drop your resume
-              </p>
-              <p className="text-xs text-neutral-600 mt-1">Maximum file size: 12MB</p>
-              <input
-                ref={resumeInputRef}
-                type="file"
-                accept=".pdf,.docx,.txt"
-                onChange={handleResumeSelect}
-                className="hidden"
-              />
-            </div>
-          ) : (
-            <div className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white p-3.5 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-violet-100 text-violet-700">
-                  <FileText className="h-5 w-5" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-neutral-900 truncate max-w-[280px] sm:max-w-md">
-                    {resumeFile.file.name}
-                  </p>
-                  <p className="text-xs text-neutral-600">{resumeFile.sizeFormatted}</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setResumeFile(null)}
-                className="rounded-lg p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+    <div id="upload" className="w-full max-w-3xl mx-auto scroll-mt-20">
+      <Card className="p-5 sm:p-8 shadow-elevated">
+        <div className="text-center">
+          <Badge tone="accent" dot className="mb-3 px-3 py-1">
+            <Sparkles className="h-3.5 w-3.5" /> Evidence-grounded ingestion
+          </Badge>
+          <h2 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            Upload Your Resume &amp; Project Docs
+          </h2>
+          <p className="mt-2 text-sm text-ink-muted">
+            Supported formats: PDF, DOCX, TXT, CSV, XLSX. Each project becomes an interactive practice module.
+          </p>
         </div>
 
-        {/* SUPPORTING PROJECT FILES SECTION */}
-        <div className="rounded-2xl border border-neutral-200/80 bg-neutral-50/50 p-5">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <span className="text-xs font-bold uppercase tracking-wider text-neutral-700">
-                2. Supporting Project Files (Optional)
+        <div className="mt-7 space-y-5">
+          {/* Primary resume */}
+          <div className="rounded-2xl border border-border bg-surface-subtle p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
+                1. Primary Resume <span className="text-danger">*</span>
               </span>
-              <p className="text-[11px] text-neutral-600">
-                Architecture docs, specifications, reports, schemas, or datasets.
-              </p>
+              <span className="text-[11px] text-ink-muted">PDF, DOCX, TXT · max 12 MB</span>
             </div>
-            <button
-              onClick={() => projectInputRef.current?.click()}
-              className="text-xs font-semibold text-violet-600 hover:text-violet-700 bg-violet-50 px-2.5 py-1 rounded-lg border border-violet-100"
-            >
-              + Add Files
-            </button>
-          </div>
 
-          <input
-            ref={projectInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.docx,.txt,.csv,.xlsx"
-            onChange={handleProjectFilesSelect}
-            className="hidden"
-          />
-
-          {projectFiles.length === 0 ? (
-            <div
-              onClick={() => projectInputRef.current?.click()}
-              className="flex items-center justify-center rounded-xl border border-dashed border-neutral-300 bg-white p-4 cursor-pointer hover:border-neutral-400 text-xs text-neutral-600"
-            >
-              Attach supporting docs to automatically enrich project context
-            </div>
-          ) : (
-            <div className="space-y-2 mt-2 max-h-48 overflow-y-auto pr-1">
-              {projectFiles.map((pf) => (
-                <div
-                  key={pf.id}
-                  className="flex items-center justify-between rounded-lg border border-neutral-200 bg-white p-2.5 shadow-2xs"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-neutral-100 text-neutral-600">
-                      {pf.file.name.endsWith('.csv') || pf.file.name.endsWith('.xlsx') ? (
-                        <FileSpreadsheet className="h-4 w-4" />
-                      ) : (
-                        <FileText className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div className="truncate">
-                      <p className="text-xs font-semibold text-neutral-800 truncate">{pf.file.name}</p>
-                      <p className="text-[10px] text-neutral-600">{pf.sizeFormatted}</p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => removeProjectFile(pf.id)}
-                    className="p-1 text-neutral-400 hover:text-neutral-600"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Error message */}
-        {errorMessage && (
-          <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-700">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        {/* REAL UPLOAD / PROCESSING STATUS */}
-        {isProcessing && (
-          <div className="rounded-xl border border-violet-100 bg-violet-50/60 p-3.5 text-xs text-neutral-700" role="status" aria-live="polite">
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-semibold">{jobStage?.stage || processingStep || 'Uploading…'}</span>
-              <span className="font-mono text-neutral-600">
-                {jobStage ? `${jobStage.progress}%` : uploadPct !== null ? `${uploadPct}% uploaded` : ''}
-              </span>
-            </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white">
+            {!resumeFile ? (
               <div
-                className="h-full rounded-full bg-violet-600 transition-all"
-                style={{ width: `${jobStage?.progress ?? uploadPct ?? 0}%` }}
-              />
-            </div>
-            {jobStage && <p className="mt-1.5 text-[11px] text-neutral-500">Server status: {jobStage.status}</p>}
-          </div>
-        )}
-
-        <GitHubProjectIngest />
-
-        {/* SUBMIT BUTTON */}
-        <div className="pt-2">
-          <button
-            onClick={handleUploadAndAnalyze}
-            disabled={isProcessing || !resumeFile}
-            className={`w-full flex items-center justify-center gap-2 rounded-2xl py-4 px-6 text-sm font-bold text-white shadow-md transition-all ${
-              isProcessing || !resumeFile
-                ? 'bg-neutral-300 cursor-not-allowed'
-                : 'bg-neutral-900 hover:bg-violet-600 hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0'
-            }`}
-          >
-            {isProcessing ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin text-white" />
-                <span>{processingStep || 'Processing Resume...'}</span>
-              </>
+                role="button"
+                tabIndex={0}
+                aria-label="Select or drop your resume file"
+                onClick={() => resumeInputRef.current?.click()}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); resumeInputRef.current?.click(); } }}
+                onDragOver={(e) => { e.preventDefault(); setResumeDragOver(true); }}
+                onDragLeave={() => setResumeDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault(); setResumeDragOver(false);
+                  acceptResume(e.dataTransfer.files?.[0]);
+                }}
+                className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center cursor-pointer ui-transition ${
+                  resumeDragOver ? 'border-accent bg-accent-soft/60' : 'border-border-bright bg-surface-1 hover:border-accent hover:bg-accent-soft/30'
+                }`}
+              >
+                <UploadCloud className="mb-2 h-8 w-8 text-ink-muted" aria-hidden="true" />
+                <p className="text-sm font-semibold text-ink">Click to browse or drop your resume</p>
+                <p className="mt-1 text-xs text-ink-muted">Your document stays private to your workspace</p>
+              </div>
             ) : (
-              <>
-                <span>Analyze My Resume</span>
-                <ArrowRight className="h-4 w-4" />
-              </>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-1 p-3.5 shadow-xs">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                    <FileText className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-ink">{resumeFile.file.name}</p>
+                    <p className="text-xs text-ink-muted">{resumeFile.sizeFormatted}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setResumeFile(null)}
+                  disabled={isProcessing}
+                  aria-label="Remove selected resume"
+                  className="rounded-lg p-1.5 text-ink-muted ui-transition hover:bg-surface-2 hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             )}
-          </button>
+            <input
+              ref={resumeInputRef}
+              type="file"
+              accept=".pdf,.docx,.txt"
+              onChange={(e) => acceptResume(e.target.files?.[0])}
+              className="hidden"
+            />
+          </div>
+
+          {/* Supporting project files */}
+          <div className="rounded-2xl border border-border bg-surface-subtle p-4 sm:p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
+                  2. Supporting Project Files (Optional)
+                </span>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  Architecture docs, specs, schemas, or datasets to enrich project context.
+                </p>
+              </div>
+              <Button type="button" variant="outline" size="sm" disabled={isProcessing} onClick={() => projectInputRef.current?.click()}>
+                + Add Files
+              </Button>
+            </div>
+
+            <input
+              ref={projectInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.docx,.txt,.csv,.xlsx"
+              onChange={(e) => { if (e.target.files) acceptProjects(e.target.files); e.target.value = ''; }}
+              className="hidden"
+            />
+
+            {projectFiles.length === 0 ? (
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Select or drop supporting project files"
+                onClick={() => projectInputRef.current?.click()}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); projectInputRef.current?.click(); } }}
+                onDragOver={(e) => { e.preventDefault(); setProjectDragOver(true); }}
+                onDragLeave={() => setProjectDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault(); setProjectDragOver(false);
+                  acceptProjects(e.dataTransfer.files);
+                }}
+                className={`flex items-center justify-center rounded-xl border border-dashed p-4 text-xs ui-transition cursor-pointer ${
+                  projectDragOver ? 'border-accent bg-accent-soft/50 text-accent-ink' : 'border-border-bright bg-surface-1 text-ink-muted hover:border-accent'
+                }`}
+              >
+                Drop files here or click to attach supporting docs
+              </div>
+            ) : (
+              <div className="mt-2 max-h-48 space-y-2 overflow-y-auto pr-1">
+                {projectFiles.map((pf) => (
+                  <div key={pf.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-1 p-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-surface-2 text-ink-secondary">
+                        {pf.file.name.endsWith('.csv') || pf.file.name.endsWith('.xlsx')
+                          ? <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                          : <FileText className="h-4 w-4" aria-hidden="true" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-ink">{pf.file.name}</p>
+                        <p className="text-[10px] text-ink-muted">{pf.sizeFormatted}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setProjectFiles((prev) => prev.filter((f) => f.id !== pf.id))}
+                      disabled={isProcessing}
+                      aria-label={`Remove ${pf.file.name}`}
+                      className="rounded p-1 text-ink-muted ui-transition hover:bg-surface-2 hover:text-ink"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {errorMessage && (
+            <Alert tone="danger" title="Upload could not be completed">{errorMessage}</Alert>
+          )}
+
+          {isProcessing && (
+            <div className="rounded-xl border border-indigo-200 bg-accent-soft/50 p-3.5 text-xs text-ink-secondary" role="status" aria-live="polite">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-2 font-semibold text-ink">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                  {jobStage?.stage || processingStep || 'Uploading…'}
+                </span>
+                <span className="tabular-nums text-ink-muted">
+                  {jobStage ? `${jobStage.progress}%` : uploadPct !== null ? `${uploadPct}%` : ''}
+                </span>
+              </div>
+              <ProgressBar value={jobStage?.progress ?? uploadPct ?? 0} label="Upload and analysis progress" className="mt-2" />
+              {jobStage && <p className="mt-1.5 text-[11px] text-ink-muted">Server status: {jobStage.status}</p>}
+            </div>
+          )}
+
+          <GitHubProjectIngest />
+
+          <Button
+            type="button"
+            size="lg"
+            disabled={isProcessing || !resumeFile}
+            loading={isProcessing}
+            onClick={() => void handleUploadAndAnalyze()}
+            className="w-full"
+          >
+            {!isProcessing && <><CheckCircle2 className="h-4 w-4" /> Analyze My Resume <ArrowRight className="h-4 w-4" /></>}
+          </Button>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

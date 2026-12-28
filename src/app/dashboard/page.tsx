@@ -1,382 +1,377 @@
 ﻿'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
-  CheckCircle2,
-  TrendingUp,
-  Flame,
-  Award,
-  BookOpen,
-  ArrowRight,
-  PlusCircle,
-  AlertCircle,
-  Sparkles,
-  BarChart2,
-  Brain,
-  ShieldAlert,
+  ArrowRight, Award, BarChart2, BookOpen, Brain, CheckCircle2, Clock,
+  FileText, Flame, GitBranch, PlusCircle, RefreshCw, Sparkles, Target, TrendingUp, Zap,
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
-import MetricCard from '@/components/MetricCard';
 import ProjectCard from '@/components/ProjectCard';
 import DifficultyBadge from '@/components/DifficultyBadge';
-import { Project, DashboardMetrics, MasteryProfile, HistoryPage, Resume, SessionSummary } from '@/types';
+import {
+  Alert, Badge, Button, Card, CardHeader, EmptyState, LinkButton,
+  PageHeader, ProgressBar, SectionHeading, Skeleton, StatTile,
+} from '@/components/ui';
+import type { DashboardOverview } from '@/types';
+
+function formatDuration(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '—';
+  if (ms < 1000) return `${ms}ms`;
+  const secs = ms / 1000;
+  return secs < 60 ? `${secs.toFixed(1)}s` : `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`;
+}
+
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-8" role="status" aria-label="Loading dashboard">
+      <div className="flex items-center justify-between">
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-40" />
+          <Skeleton className="h-8 w-64" />
+          <Skeleton className="h-4 w-80" />
+        </div>
+        <Skeleton className="h-10 w-48 rounded-lg" />
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}
+      </div>
+      <Skeleton className="h-24 rounded-2xl" />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-32 rounded-2xl" />)}
+      </div>
+      <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {[1, 2, 3].map((i) => <Skeleton key={i} className="h-64 rounded-2xl" />)}
+      </div>
+    </div>
+  );
+}
 
 export default function DashboardPage() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
-  const [mastery, setMastery] = useState<MasteryProfile | null>(null);
-  const [resumes, setResumes] = useState<Resume[]>([]);
-  const [recentAttempts, setRecentAttempts] = useState<HistoryPage['items']>([]);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [userName, setUserName] = useState<string>('Developer');
+  const router = useRouter();
+  const [data, setData] = useState<DashboardOverview | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadData = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch('/api/dashboard', { cache: 'no-store', signal });
+      if (!res.ok) {
+        if (res.status === 401) { router.push('/login?next=/dashboard'); return; }
+        throw new Error('Could not load your dashboard data.');
+      }
+      setData((await res.json()) as DashboardOverview);
+      setError('');
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
+      setError('We couldn’t load your workspace. Your data is safe — try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [router]);
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const [userRes, projRes, metricsRes, masteryRes, resumeRes, historyRes] = await Promise.all([
-          fetch('/api/auth/me'),
-          fetch('/api/projects'),
-          fetch('/api/analytics'),
-          fetch('/api/mastery'),
-          fetch('/api/resumes'),
-          fetch('/api/history?limit=6'),
-        ]);
+    const controller = new AbortController();
+    let cancelled = false;
+    fetch('/api/dashboard', { cache: 'no-store', signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) {
+          if (res.status === 401) { if (!cancelled) router.push('/login?next=/dashboard'); return null; }
+          throw new Error('Could not load your dashboard data.');
+        }
+        return res.json() as Promise<DashboardOverview>;
+      })
+      .then((json) => { if (json && !cancelled) { setData(json); setError(''); } })
+      .catch((err: unknown) => {
+        if (!cancelled && (err as Error)?.name !== 'AbortError') {
+          setError('We couldn’t load your workspace. Your data is safe — try again.');
+        }
+      })
+      .finally(() => { if (!cancelled) setIsLoading(false); });
+    return () => { cancelled = true; controller.abort(); };
+  }, [router]);
 
-        if (userRes.ok) {
-          const userData = (await userRes.json()) as { user?: { full_name?: string } };
-          if (userData?.user?.full_name) {
-            setUserName(userData.user.full_name.split(' ')[0]);
-          }
-        }
-
-        let loadedProjects: Project[] = [];
-        if (projRes.ok) {
-          const pData = (await projRes.json()) as { projects?: Project[] };
-          loadedProjects = pData.projects || [];
-          setProjects(loadedProjects);
-        }
-
-        if (metricsRes.ok) {
-          const mData = (await metricsRes.json()) as DashboardMetrics;
-          setMetrics(mData);
-        }
-        if (masteryRes.ok) {
-          const data = (await masteryRes.json()) as { profile?: MasteryProfile };
-          setMastery(data.profile || null);
-        }
-        if (resumeRes.ok) {
-          const data = (await resumeRes.json()) as { resumes?: Resume[] };
-          setResumes(data.resumes || []);
-        }
-        if (historyRes.ok) {
-          const data = (await historyRes.json()) as HistoryPage;
-          setRecentAttempts(data.items || []);
-        }
-        const sRes = await fetch('/api/sessions?limit=6');
-        if (sRes.ok) {
-          const sd = (await sRes.json()) as { sessions?: SessionSummary[] };
-          setSessions(sd.sessions || []);
-        }
-      } catch (err: unknown) {
-        console.error('Error fetching dashboard data:', err);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadData();
-  }, []);
+  const firstName = data?.user.full_name?.split(' ')[0] || 'Developer';
+  const lp = data?.summary.level_progress;
+  const cm = data?.summary.concept_mastery;
+  const rec = data?.summary.recommended_next_challenge;
+  const gh = data?.summary.github_status;
+  const resume = data?.summary.resume_status;
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex flex-col text-neutral-900">
+    <div className="min-h-screen flex flex-col bg-canvas text-ink">
       <Navbar />
-
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-        {/* WELCOME SECTION */}
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-8 border-b border-neutral-200/80">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-semibold text-violet-700 border border-violet-100 mb-2">
-              <Sparkles className="h-3 w-3 text-violet-600" />
-              <span>Personalized Learning Engine</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-neutral-950">
-              Welcome back, {userName}.
-            </h1>
-            <p className="mt-1 text-sm text-neutral-600">
-              Ready to get better at explaining what you&apos;ve built?
-            </p>
-          </div>
-
-          <Link
-            href="/#upload"
-            className="inline-flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 py-2.5 text-xs font-semibold text-neutral-800 shadow-2xs hover:bg-neutral-50 transition-colors self-start md:self-auto"
-          >
-            <PlusCircle className="h-4 w-4 text-violet-600" />
-            <span>Upload New Resume / Project</span>
-          </Link>
-        </div>
-
-        {/* RECOMMENDED NEXT PRACTICE (from persisted mastery/revision plan) */}
-        {mastery && mastery.revision_plan.length > 0 && (
-          <div className="mt-6 rounded-2xl border border-violet-200 bg-violet-50/60 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-violet-700">Recommended next practice</p>
-              <p className="mt-1 text-sm font-semibold text-neutral-900">{mastery.revision_plan[0].concept} · {mastery.revision_plan[0].project_title}</p>
-              <p className="text-xs text-neutral-600">{mastery.revision_plan[0].reason}</p>
-            </div>
-            <Link href={`/practice/${mastery.revision_plan[0].project_id}?mode=weakness_hunter`}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700 self-start sm:self-auto">
-              <span>Practice weak topic</span><ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        )}
-
-        {/* SH!T 2.0 gameplay summary */}
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Player Level</p>
-            <p className="mt-1 text-2xl font-black text-neutral-950">Lv {metrics?.gameplay?.level ?? 1}</p>
-            <p className="text-[11px] text-neutral-500">{(metrics?.gameplay?.xp_total ?? 0) % 100}/100 XP to next</p>
-          </div>
-          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Total XP</p>
-            <p className="mt-1 text-2xl font-black text-neutral-950">{metrics?.gameplay?.xp_total ?? 0}</p>
-            <p className="text-[11px] text-neutral-500">Correct and recovery answers earn XP</p>
-          </div>
-          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Correct Streak</p>
-            <p className="mt-1 text-2xl font-black text-neutral-950">{metrics?.gameplay?.correct_answer_streak ?? 0} <span className="text-sm font-semibold text-neutral-500">best {metrics?.gameplay?.best_correct_answer_streak ?? 0}</span></p>
-            <p className="text-[11px] text-neutral-500">Consecutive correct answers</p>
-          </div>
-          <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-4 shadow-xs">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Concepts Mastered</p>
-            <p className="mt-1 text-2xl font-black text-neutral-950">{Object.values(metrics?.gameplay?.concepts ?? {}).filter((c) => c.state === 'mastered').length}</p>
-            <p className="text-[11px] text-neutral-500">Repeated evidence, not lucky guesses</p>
-          </div>
-        </div>
-
-        {/* PERFORMANCE DASHBOARD: 4 METRICS CARDS */}
-        <div className="mt-8">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500 mb-4">
-            Practice Overview
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricCard
-              title="SH!Ts Done"
-              value={metrics?.total_questions_answered ?? 0}
-              subtitle="Total questions answered"
-              icon={CheckCircle2}
-              gradient="violet"
+        {isLoading ? (
+          <DashboardSkeleton />
+        ) : error ? (
+          <Card className="max-w-xl mx-auto mt-16 text-center">
+            <Alert tone="danger" title="Dashboard unavailable">{error}</Alert>
+            <Button className="mt-5" onClick={() => { setIsLoading(true); setError(''); void loadData(); }}>
+              <RefreshCw className="h-4 w-4" /> Try again
+            </Button>
+          </Card>
+        ) : data ? (
+          <div className="space-y-8">
+            <PageHeader
+              eyebrow="Your practice workspace"
+              title={`Welcome back, ${firstName}.`}
+              description="Every number below comes from your persisted practice data. Pick up where you left off."
+              actions={
+                <LinkButton href="/#upload" variant="outline">
+                  <PlusCircle className="h-4 w-4" /> Upload Resume / Project
+                </LinkButton>
+              }
             />
-            <MetricCard
-              title="Levels Unlocked"
-              value={`Level ${metrics?.highest_difficulty_unlocked ?? 1}`}
-              subtitle="Highest difficulty achieved"
-              icon={Award}
-              gradient="blue"
-            />
-            <MetricCard
-              title="Current Streak"
-              value={`${metrics?.current_streak ?? 0} ${metrics?.current_streak === 1 ? 'day' : 'days'}`}
-              subtitle="Consecutive practice days"
-              icon={Flame}
-              gradient="lavender"
-            />
-            <MetricCard
-              title="Accuracy Rate"
-              value={`${metrics?.overall_accuracy ?? 0}%`}
-              subtitle="Correct answer ratio"
-              icon={TrendingUp}
-              gradient="cyan"
-            />
-          </div>
-        </div>
 
-        {/* PROJECT SECTION */}
-        <div className="mt-12">
-          <div className="flex items-baseline justify-between mb-6">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900">
-                Your Experience
-              </h2>
-              <p className="mt-0.5 text-xs text-neutral-600">
-                Choose what you want to practice today. Questions are isolated per project.
-              </p>
-            </div>
-            <span className="text-xs font-semibold text-neutral-600">
-              {projects.length} {projects.length === 1 ? 'Module' : 'Modules'} Available
-            </span>
-          </div>
-
-          {isLoading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-64 rounded-2xl border border-neutral-200/60 bg-white/50 animate-pulse p-6"
-                />
-              ))}
-            </div>
-          ) : projects.length === 0 ? (
-            <div className="rounded-3xl border border-neutral-200/80 bg-white p-10 text-center shadow-xs">
-              <BookOpen className="mx-auto h-10 w-10 text-neutral-300 mb-3" />
-              <h3 className="text-base font-bold text-neutral-900">No projects analyzed yet</h3>
-              <p className="text-xs text-neutral-600 mt-1 max-w-sm mx-auto">
-                Upload your resume to extract your projects and generate adaptive 10-question practice modules.
-              </p>
-              <Link
-                href="/#upload"
-                className="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-neutral-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-violet-600 transition-colors"
-              >
-                <span>Upload Resume Now</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {projects.map((project) => (
-                <ProjectCard key={project.id} project={project} />
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* PROJECT ANALYTICS SECTION */}
-        {metrics && (metrics.strongest_topics.length > 0 || metrics.weakest_topics.length > 0) && (
-          <div className="mt-14 pt-8 border-t border-neutral-200/80">
-            <div className="flex items-center gap-2 mb-6">
-              <BarChart2 className="h-5 w-5 text-neutral-700" />
-              <h2 className="text-lg font-bold tracking-tight text-neutral-900">
-                Topic Mastery Analytics
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Strongest Topics */}
-              <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-6 shadow-xs backdrop-blur-md">
-                <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
-                    <Brain className="h-4 w-4 text-emerald-600" />
-                    Strongest Topics
+            {/* Primary progress strip: XP, level, streak, accuracy */}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <StatTile
+                label="Total XP"
+                value={(lp?.xp_total ?? 0).toLocaleString()}
+                hint={`${data.summary.total_speed_bonus_xp} speed XP earned`}
+                icon={Zap}
+                tone="accent"
+              />
+              <StatTile
+                label="Player Level"
+                value={`Lv ${lp?.level ?? 1}`}
+                hint={
+                  <span className="block">
+                    {lp?.xp_into_level ?? 0}/{lp?.xp_per_level ?? 400} XP to Lv {(lp?.level ?? 1) + 1}
                   </span>
-                  <span className="text-[11px] text-neutral-600">Ready for advanced defense</span>
-                </div>
+                }
+                icon={Award}
+                tone="success"
+              />
+              <StatTile
+                label="Correct Streak"
+                value={`${data.metrics.gameplay?.correct_answer_streak ?? 0}`}
+                hint={`Best ${data.metrics.gameplay?.best_correct_answer_streak ?? 0} · ${data.metrics.current_streak}-day practice streak`}
+                icon={Flame}
+                tone="warning"
+              />
+              <StatTile
+                label="Overall Accuracy"
+                value={`${data.metrics.overall_accuracy}%`}
+                hint={`${data.metrics.total_questions_answered} questions attempted`}
+                icon={TrendingUp}
+                tone="info"
+              />
+            </div>
 
-                <div className="space-y-3">
-                  {metrics.strongest_topics.map((item, idx) => (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-neutral-800">{item.topic}</span>
-                        <div className="flex items-center gap-2">
-                          <DifficultyBadge level={item.level} showLabel={false} />
-                          <span className="font-bold text-neutral-900">{item.accuracy}%</span>
-                        </div>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-neutral-100 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-emerald-500"
-                          style={{ width: `${item.accuracy}%` }}
-                        />
-                      </div>
+            {lp && (
+              <Card padded={false} className="px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-ink">Level {lp.level} progress</span>
+                  <span className="text-ink-muted tabular-nums">
+                    {lp.xp_into_level} / {lp.xp_per_level} XP · {lp.xp_to_next} XP to next level
+                  </span>
+                </div>
+                <ProgressBar value={lp.xp_into_level} max={lp.xp_per_level} label="XP toward next level" className="mt-2.5" />
+              </Card>
+            )}
+
+            {/* Recommended next challenge */}
+            {rec ? (
+              <Card className="border-indigo-200 bg-accent-soft/50">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Badge tone="accent" dot>Recommended next challenge</Badge>
                     </div>
+                    <p className="mt-2 text-base font-semibold text-ink">{rec.concept}</p>
+                    <p className="mt-0.5 text-xs text-ink-secondary">{rec.project_title} · {rec.reason}</p>
+                  </div>
+                  <LinkButton href={`/practice/${rec.project_id}?mode=${rec.mode}`} className="self-start sm:self-auto shrink-0">
+                    Start challenge <ArrowRight className="h-4 w-4" />
+                  </LinkButton>
+                </div>
+              </Card>
+            ) : data.projects.length > 0 ? (
+              <Card className="border-indigo-200 bg-accent-soft/40">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div>
+                    <Badge tone="accent" dot>Recommended next challenge</Badge>
+                    <p className="mt-2 text-sm font-semibold text-ink">Start an adaptive session on your first project</p>
+                    <p className="mt-0.5 text-xs text-ink-muted">Your first attempts calibrate difficulty and concept mastery.</p>
+                  </div>
+                  <LinkButton href={`/practice/${data.projects[0].id}?mode=adaptive`} className="self-start sm:self-auto">
+                    Start practicing <ArrowRight className="h-4 w-4" />
+                  </LinkButton>
+                </div>
+              </Card>
+            ) : null}
+
+            {/* Practice overview */}
+            <section className="space-y-3">
+              <SectionHeading title="Practice overview" description="Accumulated from your completed attempts." />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <StatTile label="Questions Attempted" value={data.metrics.total_questions_answered} hint={`${data.metrics.sessions_completed ?? 0} completed sessions`} icon={CheckCircle2} tone="neutral" />
+                <StatTile label="Average Response Time" value={formatDuration(data.summary.average_response_time_ms)} hint="Mean validated answer time" icon={Clock} tone="info" />
+                <StatTile label="Concepts Mastered" value={`${cm?.mastered ?? 0} / ${cm?.total ?? 0}`} hint={`${cm?.proficient ?? 0} proficient · ${cm?.developing ?? 0} developing`} icon={Brain} tone="success" />
+                <StatTile label="Difficulty Unlocked" value={`Level ${data.metrics.highest_difficulty_unlocked}`} hint="Highest project difficulty" icon={Target} tone="warning" />
+              </div>
+            </section>
+
+            {/* Resume + GitHub source status */}
+            <section className="space-y-3">
+              <SectionHeading title="Your sources" description="Questions are grounded in what you uploaded and verified code evidence." />
+              <div className="grid gap-4 md:grid-cols-2">
+                <Card hover>
+                  <CardHeader title="Uploaded Resumes" subtitle="Documents grounding your project questions" icon={FileText}
+                    action={<Badge tone={resume?.count ? 'success' : 'neutral'}>{resume?.count ?? 0} uploaded</Badge>} />
+                  {data.resumes.length > 0 ? (
+                    <ul className="mt-4 space-y-2.5">
+                      {data.resumes.slice(0, 4).map((r) => (
+                        <li key={r.id} className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-ink">{r.file_name}</p>
+                            <p className="mt-0.5 text-xs text-ink-muted">
+                              {r.analysis_status}{r.created_at ? ` · ${new Date(r.created_at).toLocaleDateString()}` : ''}
+                            </p>
+                          </div>
+                          <Badge tone={r.analysis_status === 'completed' ? 'success' : 'neutral'}>
+                            {r.analysis_status === 'completed' ? 'Ready' : r.analysis_status || 'Uploaded'}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <EmptyState className="mt-4 py-6" icon={FileText} title="No resumes uploaded yet."
+                      description="Upload your resume to ground questions in your real experience."
+                      action={<LinkButton href="/#upload" size="sm">Upload resume</LinkButton>} />
+                  )}
+                </Card>
+                <Card hover>
+                  <CardHeader title="GitHub Intelligence" subtitle="Read-only repository evidence and cross-validation" icon={GitBranch}
+                    action={<Badge tone={gh?.connected ? 'success' : gh?.configured ? 'warning' : 'neutral'}>
+                      {gh?.connected ? (gh.username || 'Connected') : gh?.configured ? 'Not connected' : 'Not configured'}
+                    </Badge>} />
+                  {gh?.snapshot_count ? (
+                    <div className="mt-4 rounded-xl border border-border bg-surface-subtle p-3.5">
+                      <p className="truncate text-sm font-semibold text-ink">{gh.latest_repo}</p>
+                      <p className="mt-1 text-xs text-ink-muted">
+                        {gh.snapshot_count} analyzed {gh.snapshot_count === 1 ? 'repository' : 'repositories'}
+                        {gh.latest_analyzed_at && ` · ${new Date(gh.latest_analyzed_at).toLocaleDateString()}`}
+                      </p>
+                    </div>
+                  ) : (
+                    <EmptyState className="mt-4 py-6" icon={GitBranch} title="No repository analyzed yet"
+                      description={gh?.configured
+                        ? 'Connect GitHub and import a repository to cross-check your claims against code.'
+                        : 'GitHub OAuth credentials are not configured in this environment.'}
+                      action={<LinkButton href="/#upload" size="sm" variant="outline">Go to upload</LinkButton>} />
+                  )}
+                </Card>
+              </div>
+            </section>
+
+            {/* Experience modules */}
+            <section className="space-y-4">
+              <SectionHeading
+                title="Your experience"
+                description="Choose a module to practice. Questions stay isolated per project."
+                action={<span className="text-xs font-medium text-ink-muted">{data.projects.length} {data.projects.length === 1 ? 'module' : 'modules'}</span>}
+              />
+              {data.projects.length === 0 ? (
+                <EmptyState icon={BookOpen} title="No projects analyzed yet"
+                  description="Upload your resume to extract your projects and generate adaptive practice modules."
+                  action={<LinkButton href="/#upload">Upload Resume Now <ArrowRight className="h-4 w-4" /></LinkButton>} />
+              ) : (
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+                  {data.projects.map((project) => <ProjectCard key={project.id} project={project} />)}
+                </div>
+              )}
+            </section>
+
+            {/* Topic analytics */}
+            {(data.metrics.strongest_topics.length > 0 || data.metrics.weakest_topics.length > 0) && (
+              <section className="space-y-3">
+                <SectionHeading title="Topic mastery analytics" description="Accuracy by topic across all persisted attempts." icon={BarChart2} />
+                <div className="grid gap-5 md:grid-cols-2">
+                  {[
+                    { title: 'Strongest topics', items: data.metrics.strongest_topics, tone: 'success' as const, note: 'Ready for harder defense' },
+                    { title: 'Topics to improve', items: data.metrics.weakest_topics, tone: 'warning' as const, note: 'Adaptive remediation queued' },
+                  ].map((group) => (
+                    <Card key={group.title}>
+                      <CardHeader title={group.title} subtitle={group.note} />
+                      <div className="mt-5 space-y-3">
+                        {group.items.length === 0 ? (
+                          <p className="text-xs text-ink-muted">Not enough attempts yet.</p>
+                        ) : group.items.map((item) => (
+                          <div key={item.topic} className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-medium text-ink">{item.topic}</span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <DifficultyBadge level={item.level} showLabel={false} />
+                                <span className="font-semibold tabular-nums text-ink">{item.accuracy}%</span>
+                              </div>
+                            </div>
+                            <ProgressBar value={item.accuracy} tone={group.tone} label={`${item.topic} accuracy`} />
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
                   ))}
                 </div>
-              </div>
+              </section>
+            )}
 
-              {/* Topics Requiring Improvement */}
-              <div className="rounded-2xl border border-neutral-200/80 bg-white/80 p-6 shadow-xs backdrop-blur-md">
-                <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-700 flex items-center gap-1.5">
-                    <ShieldAlert className="h-4 w-4 text-amber-600" />
-                    Topics Requiring Improvement
-                  </span>
-                  <span className="text-[11px] text-neutral-600">Adaptive remediation queued</span>
-                </div>
-
-                <div className="space-y-3">
-                  {metrics.weakest_topics.map((item, idx) => (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-neutral-800">{item.topic}</span>
-                        <div className="flex items-center gap-2">
-                          <DifficultyBadge level={item.level} showLabel={false} />
-                          <span className="font-bold text-neutral-900">{item.accuracy}%</span>
-                        </div>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-neutral-100 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-amber-500"
-                          style={{ width: `${item.accuracy}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
+            {/* Recent activity */}
+            <section className="space-y-3">
+              <SectionHeading title="Recent activity" description="Your latest sessions and answer history." />
+              <div className="grid gap-5 lg:grid-cols-2">
+                <Card padded={false}>
+                  <div className="flex items-center justify-between border-b border-border px-5 py-4">
+                    <h3 className="text-sm font-semibold text-ink">Recent sessions</h3>
+                    <Link href="/history" className="text-xs font-semibold text-accent ui-transition hover:text-accent-hover">View all →</Link>
+                  </div>
+                  {data.sessions.length === 0 ? (
+                    <EmptyState className="m-4 py-8" icon={Sparkles} title="No sessions yet" description="Complete a practice module to see session summaries here." />
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {data.sessions.map((s) => (
+                        <li key={s.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-ink">{s.project_title}</p>
+                            <p className="mt-0.5 text-xs text-ink-muted">{s.mode.replaceAll('_', ' ')} · {new Date(s.started_at).toLocaleDateString()}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-sm font-semibold tabular-nums text-ink">{s.correct_answers}/{s.questions_attempted}</p>
+                            <p className="text-[11px] text-ink-muted">avg {s.average_score}/100</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+                <Card padded={false}>
+                  <div className="flex items-center justify-between border-b border-border px-5 py-4">
+                    <h3 className="text-sm font-semibold text-ink">Recent attempts</h3>
+                    <Link href="/mastery" className="text-xs font-semibold text-accent ui-transition hover:text-accent-hover">Mastery →</Link>
+                  </div>
+                  {data.recentAttempts.length === 0 ? (
+                    <EmptyState className="m-4 py-8" icon={Target} title="No attempts recorded yet" description="Answer a question to start building your mastery profile." />
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {data.recentAttempts.map((a) => (
+                        <li key={a.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-ink">{a.topic}</p>
+                            <p className="mt-0.5 text-xs text-ink-muted">Level {a.difficulty} · {a.project_title} · {new Date(a.answered_at).toLocaleDateString()}</p>
+                          </div>
+                          <Badge tone={a.is_correct ? 'success' : 'danger'}>{a.score}/100</Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
               </div>
-            </div>
+            </section>
           </div>
-        )}
-
-        {/* PERSISTED RESUMES, SESSIONS & LEARNING PROGRESS */}
-        <div className="mt-14 pt-8 border-t border-neutral-200/80 grid gap-6 lg:grid-cols-3">
-          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700 mb-3">Uploaded Resumes ({resumes.length})</h2>
-            {resumes.length === 0 ? <p className="text-xs text-neutral-500">No resumes uploaded yet.</p> : (
-              <ul className="space-y-2">
-                {resumes.slice(0, 5).map((r) => (
-                  <li key={r.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
-                    <p className="font-semibold text-neutral-900 truncate">{r.file_name}</p>
-                    <p className="text-[11px] text-neutral-600 mt-0.5">{r.analysis_status} · {new Date(r.created_at).toLocaleDateString()}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Recent Sessions</h2>
-              <Link href="/history" className="text-xs font-semibold text-violet-700 hover:underline">All history →</Link>
-            </div>
-            {sessions.length === 0 ? <p className="text-xs text-neutral-500">No practice sessions yet.</p> : (
-              <ul className="space-y-2">
-                {sessions.map((s) => (
-                  <li key={s.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
-                    <p className="font-semibold text-neutral-900 truncate">{s.project_title}</p>
-                    <p className="text-[11px] text-neutral-600 mt-0.5">{s.mode.replaceAll('_', ' ')} · {s.correct_answers}/{s.questions_attempted} correct · {s.average_score}/100</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="rounded-2xl border border-neutral-200/80 bg-white p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-700">Recent Attempts</h2>
-              <Link href="/mastery" className="text-xs font-semibold text-violet-700 hover:underline">Mastery →</Link>
-            </div>
-            {recentAttempts.length === 0 ? <p className="text-xs text-neutral-500">No attempts recorded yet.</p> : (
-              <ul className="space-y-2">
-                {recentAttempts.map((a) => (
-                  <li key={a.id} className="rounded-xl border border-neutral-100 bg-neutral-50/70 p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-neutral-900 truncate">{a.topic}</span>
-                      <span className={a.is_correct ? 'font-bold text-emerald-700' : 'font-bold text-rose-700'}>{a.score}/100</span>
-                    </div>
-                    <p className="text-[11px] text-neutral-600 mt-0.5">L{a.difficulty} · {a.project_title} · {new Date(a.answered_at).toLocaleDateString()}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {mastery && mastery.improvement.points.length > 1 && (
-              <p className="mt-3 text-[11px] text-neutral-600">
-                Learning trend: <b>{mastery.improvement.direction}</b> (score Δ {mastery.improvement.delta_score >= 0 ? '+' : ''}{mastery.improvement.delta_score} over last {mastery.improvement.window} attempts)
-              </p>
-            )}
-          </section>
-        </div>
+        ) : null}
       </main>
     </div>
   );

@@ -604,8 +604,6 @@ export function fallbackGroundedAnalysis(
     fileName: f.fileName,
     text: sanitizeUntrustedText(f.extractedText || '', 30000),
   }));
-  const docsCorpus = docs.map((d) => d.text).join('\n');
-
   projects = projects.map((p) => {
     const claimAssessments = assessClaims(p.quantitative_claims, sanitized, docs);
     const supported = claimAssessments.filter((a) => a.status === 'verified_by_docs').map((a) => a.claim);

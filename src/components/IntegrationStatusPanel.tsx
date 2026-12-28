@@ -62,6 +62,7 @@ function StatusDot({ ok, loading }: { ok?: boolean; loading?: boolean }) {
 export default function IntegrationStatusPanel() {
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [isExpanded, setIsExpanded] = useState(false);
   // Read browser hostname via useSyncExternalStore: server snapshot is false so
   // hydration matches, then the client renders the local-only status widget.
@@ -77,14 +78,14 @@ export default function IntegrationStatusPanel() {
   const refreshStatus = async () => {
     if (isLoading) return;
     setIsLoading(true);
+    setLoadError('');
     try {
-      const res = await fetch('/api/integration-status');
-      if (res.ok) {
-        const data = (await res.json()) as IntegrationStatus;
-        setStatus(data);
-      }
-    } catch {
-      // Silently fail — panel is non-critical
+      const res = await fetch('/api/integration-status', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`Status probe failed (${res.status})`);
+      const data = (await res.json()) as IntegrationStatus;
+      setStatus(data);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not probe integrations.');
     } finally {
       setIsLoading(false);
     }
@@ -105,8 +106,11 @@ export default function IntegrationStatusPanel() {
   return (
     <div className="fixed bottom-4 right-4 z-50 max-w-xs">
       <button
+        type="button"
         onClick={() => { void openPanel(); }}
-        className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-bold shadow-lg border backdrop-blur-md transition-all hover:scale-105 ${
+        aria-expanded={isExpanded}
+        aria-controls="integration-status-panel"
+        className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-bold shadow-sm border backdrop-blur-md ui-transition ${
           status?.fallbackMode.active === false
             ? 'bg-emerald-50/90 border-emerald-200 text-emerald-800'
             : status
@@ -120,20 +124,28 @@ export default function IntegrationStatusPanel() {
       </button>
 
       {isExpanded && (
-        <div className="mt-2 rounded-2xl border border-neutral-200/80 bg-white/95 p-4 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-150">
+        <div id="integration-status-panel" role="region" aria-label="Runtime integrations" className="mt-2 rounded-2xl border border-border bg-white/95 p-4 shadow-elevated backdrop-blur-md">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-bold text-neutral-900">Runtime Integrations</h3>
+            <h3 className="text-xs font-semibold text-ink">Runtime Integrations</h3>
             <button
+              type="button"
               onClick={() => { void refreshStatus(); }}
               disabled={isLoading}
-              className="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 transition-colors"
+              className="rounded-lg p-1 text-ink-muted ui-transition hover:bg-surface-2 hover:text-ink disabled:opacity-50"
               title="Re-probe connections"
+              aria-label="Re-probe connections"
             >
               {isLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
             </button>
           </div>
 
-          {!status && !isLoading && <p className="text-[10px] text-neutral-500">Click refresh to probe integrations.</p>}
+          {loadError && (
+            <p role="status" className="mb-3 rounded-lg border border-amber-200 bg-warning-soft px-2.5 py-2 text-[10px] text-warning-ink">
+              {loadError} <button type="button" className="font-semibold underline" onClick={() => { void refreshStatus(); }}>Retry</button>
+            </p>
+          )}
+
+          {!status && !isLoading && !loadError && <p className="text-[10px] text-ink-muted">Click refresh to probe integrations.</p>}
 
           {status && (
             <div className="space-y-3">
@@ -176,7 +188,7 @@ export default function IntegrationStatusPanel() {
                 </div>
               </div>
 
-              <div className="mt-2 rounded-lg bg-neutral-50 border border-neutral-100 px-2.5 py-2">
+              <div className="mt-2 rounded-lg bg-surface-2 border border-border px-2.5 py-2">
                 <p className="text-[9px] font-semibold text-neutral-500 uppercase tracking-wider mb-1">Active Mode</p>
                 <p className="text-[10px] text-neutral-700">
                   AI: <span className="font-semibold">{status.fallbackMode.aiInference === 'live_llm' ? 'Live LLM' : 'Deterministic fallback'}</span>

@@ -27,7 +27,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col font-sans bg-[#F7F8FA] text-neutral-900 selection:bg-violet-100 selection:text-violet-900">
+      <body className="min-h-full flex flex-col font-sans bg-canvas text-ink selection:bg-accent-soft selection:text-accent-ink">
         <ProtectedRouteGuard />
         {children}
         <IntegrationStatusPanel />

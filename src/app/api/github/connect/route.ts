@@ -1,6 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { getAuthUser } from '@/lib/auth';
-import { DataRepository } from '@/lib/db';
 import { createOAuthState, githubRedirectUri, isGitHubOAuthConfigured, setOAuthStateCookie, getGitHubAppInstallUrl } from '@/lib/github/oauth';
 
 export const runtime = 'nodejs';
