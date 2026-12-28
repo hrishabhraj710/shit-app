@@ -98,18 +98,35 @@ export interface GameplayInput {
   question: Question;
   evaluation: AnswerEvaluation;
   difficultyAfter: number;
+  /** Client-measured; used only for a small speed bonus on correct MCQs. */
+  timeSpentMs?: number;
   now?: string;
 }
 
-function xpForAnswer(score: number, difficulty: number, isCorrect: boolean, isPartial: boolean, wasRemediation: boolean): number {
+export function speedBonusXp(params: { score: number; isCorrect: boolean; responseFormat?: string; timeSpentMs?: number }): number {
+  if (!params.isCorrect) return 0;
+  if (params.responseFormat !== 'multiple_choice') return 0;
+  const ms = typeof params.timeSpentMs === 'number' ? params.timeSpentMs : NaN;
+  if (!Number.isFinite(ms) || ms < 0) return 0;
+  // Anti-farm guard: implausibly fast submissions do not receive speed bonus.
+  if (ms < 2000) return 0;
+  // Competitive speed bonus (MCQ only). Accuracy remains primary.
+  if (ms <= 30_000) return 10;
+  if (ms <= 60_000) return 5;
+  return 0;
+}
+
+function xpForAnswer(score: number, difficulty: number, isCorrect: boolean, isPartial: boolean, wasRemediation: boolean, responseFormat?: string, timeSpentMs?: number): number {
   if (!isCorrect) {
     // Reward genuine effort / partial credit and recovering from a gap, never random clicking.
     return isPartial ? Math.round(score * 0.35) : wasRemediation ? 0 : 5;
   }
+  // Base correct XP (kept deterministic). MCQ speed bonus adjusts effective reward: <=30s => +10, 30-60s => +5, >60s => +0.
   const base = 30 + Math.round(score * 0.4);
   const difficultyBonus = (difficulty - 1) * 12;
   const recoveryBonus = wasRemediation ? 20 : 0;
-  return base + difficultyBonus + recoveryBonus;
+  const speed = speedBonusXp({ score, isCorrect, responseFormat, timeSpentMs });
+  return base + difficultyBonus + recoveryBonus + speed;
 }
 
 function updateStreak(current: number, best: number, isCorrect: boolean): { current: number; best: number } {
@@ -220,7 +237,15 @@ export function applyGameplayAnswer(input: GameplayInput, context?: { sessionTot
   };
   nextProgress.state = masteryStateFromProgress(nextProgress);
 
-  const xpGained = xpForAnswer(score, input.question.difficulty, isCorrect, isPartial, wasRemediation);
+  const speedBonus = speedBonusXp({ score, isCorrect, responseFormat: input.question.response_format, timeSpentMs: input.timeSpentMs });
+  const baseDifficultyXp = (() => {
+    if (!isCorrect) return isPartial ? Math.round(score * 0.35) : wasRemediation ? 0 : 5;
+    const base = 30 + Math.round(score * 0.4);
+    const difficultyBonus = (input.question.difficulty - 1) * 12;
+    const recoveryBonus = wasRemediation ? 20 : 0;
+    return base + difficultyBonus + recoveryBonus;
+  })();
+  const xpGained = baseDifficultyXp + speedBonus;
   const xpTotal = game.xp_total + xpGained;
   const level = Math.max(1, Math.floor(xpTotal / XP_PER_LEVEL) + 1);
   const streakUpdate = updateStreak(game.correct_answer_streak, game.best_correct_answer_streak, isCorrect);
@@ -269,6 +294,9 @@ export function applyGameplayAnswer(input: GameplayInput, context?: { sessionTot
     remediation_needed: remediationNeeded,
     direction,
     reason,
+    base_xp: baseDifficultyXp,
+    speed_bonus_xp: speedBonus,
+    response_time_ms: typeof input.timeSpentMs === 'number' ? Math.max(0, Math.round(input.timeSpentMs)) : undefined,
   };
   return { game: updatedGame, award };
 }

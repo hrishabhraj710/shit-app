@@ -780,6 +780,28 @@ export class DataRepository {
 
     return { session, questions, resumed: false };
   }
+/**
+ * Server-side timing validation: client-reported duration can never exceed the wall-clock
+ * window in which the question could have been visible, plus a small network slack.
+ * Prevents inflated/deflated self-reported times from farming speed XP.
+ */
+static validateTimeSpentMs(params: {
+  reportedMs?: number;
+  questionCreatedAt?: string;
+  sessionStartedAt?: string;
+  priorAttempts: Array<{ answered_at?: string; time_spent_ms?: number }>;
+  nowMs: number;
+}): number {
+  const reported = typeof params.reportedMs === 'number' && Number.isFinite(params.reportedMs)
+    ? Math.max(0, Math.min(params.reportedMs, 30 * 60 * 1000))
+    : 0;
+  const created = Date.parse(params.questionCreatedAt || '') || Date.parse(params.sessionStartedAt || '') || params.nowMs;
+  const lastAnswered = params.priorAttempts.reduce((max, a) => Math.max(max, Date.parse(a.answered_at || '') || 0), 0);
+  const servedAt = Math.max(created, lastAnswered);
+  const maxPlausible = Math.max(0, params.nowMs - servedAt + 2000);
+  return Math.round(Math.min(reported, maxPlausible));
+}
+
 static async submitAnswer(
     userId: string,
     payload: SubmitAnswerPayload,
@@ -825,6 +847,14 @@ static async submitAnswer(
     }
 
     const response = payload.response || (payload.selected_option ? { selected_option: payload.selected_option } : { text: '' });
+    const nowMs = Date.now();
+    const validatedTimeSpentMs = DataRepository.validateTimeSpentMs({
+      reportedMs: payload.time_spent_ms,
+      questionCreatedAt: question.created_at,
+      sessionStartedAt: session.started_at,
+      priorAttempts: preState.attempts.filter((a) => a.session_id === session.id),
+      nowMs,
+    });
     hooks?.onEvaluating?.();
     const evaluation = await evaluateResponse({
       project,
@@ -832,7 +862,7 @@ static async submitAnswer(
       response,
       mode,
       confidence: payload.confidence || null,
-      timeSpentMs: payload.time_spent_ms,
+      timeSpentMs: validatedTimeSpentMs,
     });
 
     hooks?.onPersisting?.();
@@ -883,7 +913,7 @@ static async submitAnswer(
         topic: liveQuestion.topic,
         question_type: liveQuestion.question_type,
         evaluation,
-        time_spent_ms: Math.max(0, payload.time_spent_ms || 0),
+        time_spent_ms: validatedTimeSpentMs,
         confidence: payload.confidence || null,
         answered_at: now,
       };
@@ -939,7 +969,7 @@ static async submitAnswer(
       const evalResult = evaluateTopicPerformance(tm, {
         score: evaluation.score,
         isCorrect: evaluation.is_correct,
-        timeMs: payload.time_spent_ms || 0,
+        timeMs: validatedTimeSpentMs,
         confidence: payload.confidence || null,
         missingConcept: evaluation.missing_concepts?.[0] || evaluation.concept_to_revise,
         concept: topicKey,
@@ -984,6 +1014,7 @@ static async submitAnswer(
           question: liveQuestion,
           evaluation,
           difficultyAfter: evalResult.new_difficulty,
+          timeSpentMs: validatedTimeSpentMs,
           now,
         },
         {

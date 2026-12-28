@@ -288,6 +288,10 @@ export interface GameplayAward {
   remediation_needed: boolean;
   direction: 'promote' | 'maintain' | 'remediate' | 'recover';
   reason: string;
+  /** Additive: scoring breakdown (server-validated). */
+  base_xp?: number;
+  speed_bonus_xp?: number;
+  response_time_ms?: number;
 }
 
 export type DimensionScores = {

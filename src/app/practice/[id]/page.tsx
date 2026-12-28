@@ -93,11 +93,28 @@ function PracticeContent() {
   const [paused, setPaused] = useState(false);
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [questionElapsedMs, setQuestionElapsedMs] = useState(0);
   const startedAtRef = useRef<number | null>(null);
   const pausedAccumMsRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
   const questionStartedAtRef = useRef<number | null>(null);
+  const questionPausedAccumMsRef = useRef(0);
+  const questionPauseStartedAtRef = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  function getQuestionElapsedMs() {
+    const start = questionStartedAtRef.current ?? Date.now();
+    const pausedTotal = questionPausedAccumMsRef.current
+      + (questionPauseStartedAtRef.current !== null ? Date.now() - questionPauseStartedAtRef.current : 0);
+    return Math.max(0, Date.now() - start - pausedTotal);
+  }
+
+  function startQuestionTimer() {
+    questionStartedAtRef.current = Date.now();
+    questionPausedAccumMsRef.current = 0;
+    questionPauseStartedAtRef.current = null;
+    setQuestionElapsedMs(0);
+  }
 
   const currentQuestion = questions[currentIndex];
   const mode = (session?.mode || requestedMode) as InterviewMode;
@@ -131,7 +148,7 @@ function PracticeContent() {
         setQuestions(sData.questions || []);
         const startIndex = Math.min(sData.session?.questions_attempted || 0, Math.max(0, (sData.questions?.length || 1) - 1));
         setCurrentIndex(startIndex);
-        questionStartedAtRef.current = Date.now();
+        startQuestionTimer();
         const started = Date.parse(sData.session?.started_at || '') || Date.now();
         startedAtRef.current = started;
         setElapsedMs(Date.now() - started);
@@ -144,9 +161,9 @@ function PracticeContent() {
     load();
   }, [projectId, requestedMode]);
 
-  // Only timed modes tick; untimed sessions never re-render every second.
+  // Tick for timed modes and for visible per-question response timer.
   useEffect(() => {
-    if (loading || effectiveSessionComplete || !isTimed || paused) {
+    if (loading || effectiveSessionComplete || paused) {
       if (timerRef.current) clearInterval(timerRef.current);
       timerRef.current = null;
       return;
@@ -154,11 +171,14 @@ function PracticeContent() {
     const now = Date.now();
     if (startedAtRef.current === null) startedAtRef.current = now;
     if (questionStartedAtRef.current === null) questionStartedAtRef.current = now;
-    const tick = () => setElapsedMs(Date.now() - (startedAtRef.current ?? Date.now()) - pausedAccumMsRef.current);
+    const tick = () => {
+      setElapsedMs(Date.now() - (startedAtRef.current ?? Date.now()) - pausedAccumMsRef.current);
+      setQuestionElapsedMs(getQuestionElapsedMs());
+    };
     tick();
     timerRef.current = setInterval(tick, 1000);
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [loading, effectiveSessionComplete, isTimed, paused]);
+  }, [loading, effectiveSessionComplete, paused]);
 
   const progressPct = useMemo(() => {
     const total = session?.question_limit || questions.length || 1;
@@ -178,10 +198,15 @@ function PracticeContent() {
     if (paused) {
       if (pauseStartedAtRef.current !== null) pausedAccumMsRef.current += Date.now() - pauseStartedAtRef.current;
       pauseStartedAtRef.current = null;
+      if (questionPauseStartedAtRef.current !== null) {
+        questionPausedAccumMsRef.current += Date.now() - questionPauseStartedAtRef.current;
+        questionPauseStartedAtRef.current = null;
+      }
       setPaused(false);
-      questionStartedAtRef.current = Date.now();
+      setQuestionElapsedMs(getQuestionElapsedMs());
     } else {
       pauseStartedAtRef.current = Date.now();
+      questionPauseStartedAtRef.current = Date.now();
       setPaused(true);
     }
   }
@@ -197,7 +222,7 @@ function PracticeContent() {
       setConfidence(null);
       setHintShown(false);
       setDetailsShown(false);
-      questionStartedAtRef.current = Date.now();
+      startQuestionTimer();
     }
   }
 
@@ -294,7 +319,7 @@ function PracticeContent() {
         selected_option: response.selected_option,
         response,
         confidence,
-        time_spent_ms: Math.max(0, Date.now() - (questionStartedAtRef.current ?? Date.now())),
+        time_spent_ms: Math.round(getQuestionElapsedMs()),
       };
     }
 
@@ -356,7 +381,7 @@ function PracticeContent() {
       setHintShown(false);
       setDetailsShown(false);
       setEvaluation(null);
-      questionStartedAtRef.current = Date.now();
+      startQuestionTimer();
     } else {
       setSessionComplete(true);
     }
@@ -373,8 +398,11 @@ function PracticeContent() {
         return;
       }
       if (currentQuestion?.response_format === 'multiple_choice') {
-        const idx = ['a', 'b', 'c', 'd'].indexOf(e.key.toLowerCase());
-        if (idx >= 0) { setSelectedOption(OPTION_LABELS[idx]); return; }
+        const key = e.key.toLowerCase();
+        const map: Record<string, number> = { a:0,b:1,c:2,d:3,'1':0,'2':1,'3':2,'4':3 };
+        if (map[key] !== undefined) { e.preventDefault(); setSelectedOption(OPTION_LABELS[map[key]]); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); const cur = selectedOption ? OPTION_LABELS.indexOf(selectedOption) : -1; setSelectedOption(OPTION_LABELS[(cur + 1) % 4]); return; }
+        if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); const cur = selectedOption ? OPTION_LABELS.indexOf(selectedOption) : 0; setSelectedOption(OPTION_LABELS[(cur + 3) % 4]); return; }
       }
       if (e.key === 'Enter') { e.preventDefault(); void handleSubmit(); }
     };
@@ -553,6 +581,11 @@ function PracticeContent() {
               <span className={cn('text-xs px-2 py-0.5 rounded-md border', STATE_COLORS[conceptState] || STATE_COLORS.unseen)} title="Concept-specific mastery state">
                 {conceptState} · {award?.concept_confidence ?? 0}% confidence
               </span>
+              {!evaluation && !paused && (
+                <span className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-xs text-text-muted" title="MCQ speed bonus: under 30s +10 XP, 30–60s +5 XP, over 60s +0 XP. Accuracy stays primary.">
+                  <Clock className="w-3 h-3" /> {formatTime(questionElapsedMs)} this question
+                </span>
+              )}
             </div>
 
             <h2 className="text-lg font-semibold text-text-primary leading-relaxed mb-6">{q.question_text}</h2>
@@ -566,26 +599,31 @@ function PracticeContent() {
                   const isCorrectOption = evaluation?.correct_option === label;
                   const isWrongSelection = showResult && isSelected && !isCorrectOption;
                   return (
-                    <button key={label} type="button" onClick={() => !evaluation && !paused && setSelectedOption(label)} disabled={!!evaluation || paused}
+                    <button key={label} type="button" aria-pressed={isSelected} aria-label={`Option ${label}`} onClick={() => !evaluation && !paused && !submitting && setSelectedOption(label)} disabled={!!evaluation || paused || submitting}
                       className={cn(
-                        'w-full text-left p-4 rounded-xl border transition-all duration-200 flex items-start gap-3 min-h-[84px]',
-                        !showResult && isSelected && 'border-neon-green/60 bg-neon-green/10 shadow-[0_0_0_1px_rgba(74,222,128,0.25)]',
+                        'w-full text-left p-4 rounded-xl border-2 transition-all duration-200 flex items-start gap-3 min-h-[84px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-green/60',
+                        !showResult && isSelected && 'border-neon-green/60 bg-neon-green/10 shadow-[0_0_0_1px_rgba(74,222,128,0.35)]',
                         !showResult && !isSelected && 'border-border bg-surface-2 hover:border-border-bright hover:bg-surface-3',
-                        showResult && isCorrectOption && 'border-neon-green/60 bg-neon-green/10',
-                        showResult && isWrongSelection && 'border-red-500/50 bg-red-500/10',
-                        showResult && !isCorrectOption && !isWrongSelection && 'border-border bg-surface-2 opacity-50',
-                        evaluation && 'cursor-default'
+                        showResult && isCorrectOption && 'border-neon-green bg-neon-green/10',
+                        showResult && isWrongSelection && 'border-red-500 bg-red-500/10',
+                        showResult && !isCorrectOption && !isWrongSelection && 'border-border bg-surface-2 opacity-60',
+                        (evaluation || paused || submitting) && 'cursor-default'
                       )}>
                       <span className={cn('flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold border',
-                        !showResult && isSelected && 'bg-neon-green/20 text-neon-green border-neon-green/40',
+                        !showResult && isSelected && 'bg-neon-green/20 text-neon-green border-neon-green/50',
                         !showResult && !isSelected && 'bg-surface-3 text-text-muted border-border',
-                        showResult && isCorrectOption && 'bg-neon-green/20 text-neon-green border-neon-green/40',
-                        showResult && isWrongSelection && 'bg-red-500/20 text-red-400 border-red-500/40',
+                        showResult && isCorrectOption && 'bg-neon-green/20 text-neon-green border-neon-green/50',
+                        showResult && isWrongSelection && 'bg-red-500/20 text-red-400 border-red-500/50',
                         showResult && !isCorrectOption && !isWrongSelection && 'bg-surface-3 text-text-muted border-border'
                       )}>
                         {showResult && isCorrectOption ? <CheckCircle2 className="w-4 h-4" /> : showResult && isWrongSelection ? <XCircle className="w-4 h-4" /> : label}
                       </span>
-                      <span className={cn('text-sm leading-relaxed pt-0.5', showResult && isCorrectOption ? 'text-neon-green' : showResult && isWrongSelection ? 'text-red-400' : 'text-text-secondary')}>{option}</span>
+                      <span className="flex-1 min-w-0">
+                        <span className={cn('block text-sm leading-relaxed pt-0.5', showResult && isCorrectOption ? 'text-neon-green' : showResult && isWrongSelection ? 'text-red-400' : 'text-text-secondary')}>{option}</span>
+                        {!showResult && isSelected && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-neon-green">Selected</span>}
+                        {showResult && isCorrectOption && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-neon-green">Correct answer</span>}
+                        {showResult && isWrongSelection && <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-wide text-red-400">Your answer</span>}
+                      </span>
                     </button>
                   );
                 })}
@@ -702,6 +740,15 @@ function PracticeContent() {
                   <p className="text-sm text-text-secondary leading-relaxed">{evaluation.explanation}</p>
                 </div>
 
+                {evaluation.gameplay && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]" aria-label="XP breakdown">
+                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Base XP</p><p className="font-semibold text-text-primary">+{evaluation.gameplay.base_xp ?? Math.max(0, (evaluation.gameplay.xp_gained || 0) - (evaluation.gameplay.speed_bonus_xp || 0))}</p></div>
+                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Speed bonus</p><p className="font-semibold text-amber-300">+{evaluation.gameplay.speed_bonus_xp ?? 0}</p></div>
+                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Total XP</p><p className="font-semibold text-neon-green">+{evaluation.gameplay.xp_gained ?? 0}</p></div>
+                    <div className="rounded-lg border border-border bg-surface-1 p-2"><p className="text-text-muted">Response time</p><p className="font-semibold text-text-primary">{evaluation.gameplay.response_time_ms != null ? `${(evaluation.gameplay.response_time_ms / 1000).toFixed(1)}s` : '—'}</p></div>
+                  </div>
+                )}
+
                 {evaluation.gameplay?.reason && (
                   <div className="rounded-xl border border-border bg-surface-2 p-4 flex items-start gap-3">
                     <Brain className="w-4 h-4 text-neon-green mt-0.5 shrink-0" />
@@ -757,7 +804,7 @@ function PracticeContent() {
           </div>
         )}
         <p className="mt-4 text-center text-[11px] text-text-muted">
-          {LEVEL_NAMES[q?.difficulty || 1]} level · Press A–D to pick an option, Enter to submit{isTimed ? '' : ' · Untimed challenge'}
+          {LEVEL_NAMES[q?.difficulty || 1]} level · Press A–D / 1–4 or arrow keys to pick an option, Enter to submit{isTimed ? '' : ' · Untimed challenge'}
         </p>
       </main>
     </div>

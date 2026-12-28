@@ -9,20 +9,36 @@ import {
 } from 'firebase/auth';
 import { getFirestore, Firestore } from 'firebase/firestore';
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-};
+function readPublicFirebaseConfig() {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim();
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+  const authDomain = (process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() || (projectId ? `${projectId}.firebaseapp.com` : undefined));
+  const storageBucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() || (projectId ? `${projectId}.appspot.com` : undefined);
+  const messagingSenderId = process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim();
+  const appId = process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim();
+  return { apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId };
+}
+
+export function getFirebaseConfigDiagnostics() {
+  const cfg = readPublicFirebaseConfig();
+  return {
+    hasApiKey: Boolean(cfg.apiKey),
+    hasProjectId: Boolean(cfg.projectId && !cfg.projectId.includes('your-firebase-project')),
+    hasAuthDomain: Boolean(cfg.authDomain),
+    hasAppId: Boolean(cfg.appId),
+    projectId: cfg.projectId || null,
+    authDomain: cfg.authDomain || null,
+  };
+}
+
+const firebaseConfig = readPublicFirebaseConfig();
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-    !process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID.includes('your-firebase-project')
+    firebaseConfig.apiKey &&
+    firebaseConfig.projectId &&
+    !firebaseConfig.projectId.includes('your-firebase-project') &&
+    firebaseConfig.authDomain
   );
 }
 
@@ -31,7 +47,14 @@ export function getFirebaseApp(): FirebaseApp | null {
     return null;
   }
   if (!getApps().length) {
-    return initializeApp(firebaseConfig);
+    return initializeApp({
+      apiKey: firebaseConfig.apiKey,
+      authDomain: firebaseConfig.authDomain,
+      projectId: firebaseConfig.projectId,
+      storageBucket: firebaseConfig.storageBucket,
+      messagingSenderId: firebaseConfig.messagingSenderId,
+      appId: firebaseConfig.appId,
+    });
   }
   return getApp();
 }
@@ -54,7 +77,8 @@ export async function signInWithGoogle(): Promise<{
 } | null> {
   const auth = getFirebaseAuth();
   if (!auth) {
-    throw new Error('Firebase Authentication is not configured in environment variables');
+    const diag = getFirebaseConfigDiagnostics();
+    throw new Error(`Firebase Auth is not configured (apiKey=${diag.hasApiKey}, projectId=${diag.hasProjectId}, authDomain=${diag.hasAuthDomain}, appId=${diag.hasAppId}).`);
   }
 
   const provider = new GoogleAuthProvider();
