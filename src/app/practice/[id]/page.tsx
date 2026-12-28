@@ -85,6 +85,90 @@ function ScoreBar({ label, value }: { label: string; value: number }) {
   );
 }
 
+type PracticeSessionPayload = { session: PracticeSession; questions: Question[]; resumed: boolean };
+
+/**
+ * Starts (or resumes) a practice session over NDJSON so the server can stream progress
+ * heartbeats during generation and connections never sit idle. Falls back to plain JSON
+ * transparently for older servers or non-stream mocks.
+ */
+async function fetchPracticeSessionPayload(
+  projectId: string,
+  mode: InterviewMode,
+  onStage?: (message: string) => void
+): Promise<PracticeSessionPayload> {
+  const res = await fetch('/api/practice/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    body: JSON.stringify({ project_id: projectId, mode, stream: true }),
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    const err = new Error(data.error || 'Failed to start practice session') as Error & { nonRetryable?: boolean };
+    err.nonRetryable = res.status >= 400 && res.status < 500;
+    throw err;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/x-ndjson') || !res.body) {
+    const data = (await res.json()) as PracticeSessionPayload & { error?: string };
+    if (data.error) {
+      const err = new Error(data.error) as Error & { nonRetryable?: boolean };
+      err.nonRetryable = true;
+      throw err;
+    }
+    return { session: data.session, questions: data.questions || [], resumed: Boolean(data.resumed) };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result: PracticeSessionPayload | null = null;
+  let streamError: string | null = null;
+
+  const consumeLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let event: Record<string, unknown>;
+    try { event = JSON.parse(line) as Record<string, unknown>; } catch { return; }
+    if (event.type === 'stage' && typeof event.message === 'string') {
+      onStage?.(event.message);
+    } else if (event.type === 'error' && typeof event.error === 'string') {
+      streamError = event.error;
+    } else if (event.type === 'result' && event.result && typeof event.result === 'object') {
+      result = event.result as PracticeSessionPayload;
+    }
+    // `ping` heartbeats and unknown event types are intentionally ignored.
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx = buffer.indexOf('\n');
+      while (idx >= 0) {
+        consumeLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+        idx = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consumeLine(buffer);
+  } catch {
+    throw new Error('Practice session stream was interrupted.');
+  }
+
+  if (streamError) {
+    const err = new Error(streamError) as Error & { nonRetryable?: boolean };
+    err.nonRetryable = /not found|unauthorized|forbidden/i.test(streamError);
+    throw err;
+  }
+  if (!result) throw new Error('Session ended before questions were ready. Please retry.');
+  return result;
+}
+
 function PracticeContent() {
   const params = useParams();
   const router = useRouter();
@@ -106,6 +190,7 @@ function PracticeContent() {
   const [retryPayload, setRetryPayload] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [retryNonce, setRetryNonce] = useState(0);
   const [sessionStats, setSessionStats] = useState({ correct: 0, total: 0, accuracy: 0, averageScore: 0 });
   const [sessionComplete, setSessionComplete] = useState(false);
   const [report, setReport] = useState<SessionSummary['report'] | null>(null);
@@ -152,41 +237,56 @@ function PracticeContent() {
   const effectiveSessionComplete = sessionComplete || autoFinished;
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
-      try {
-        const [projectRes, sessionRes] = await Promise.all([
-          fetch(`/api/projects/${projectId}`),
-          fetch('/api/practice/session', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ project_id: projectId, mode: requestedMode }),
-          }),
-        ]);
-        if (!projectRes.ok) throw new Error('Project not found');
-        const pData = await projectRes.json();
-        setProject(pData.project);
-
-        if (!sessionRes.ok) {
-          const err = await sessionRes.json().catch(() => ({}));
-          throw new Error(err.error || 'Failed to start practice session');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const [projectRes, sData] = await Promise.all([
+            fetch(`/api/projects/${projectId}`),
+            fetchPracticeSessionPayload(projectId, requestedMode, (msg) => {
+              if (!cancelled) setStreamStage(msg);
+            }),
+          ]);
+          if (cancelled) return;
+          if (!projectRes.ok) {
+            const pe = new Error('Project not found') as Error & { nonRetryable?: boolean };
+            pe.nonRetryable = true;
+            throw pe;
+          }
+          const pData = await projectRes.json();
+          if (cancelled) return;
+          setProject(pData.project);
+          setSession(sData.session);
+          setQuestions(sData.questions || []);
+          const startIndex = Math.min(sData.session?.questions_attempted || 0, Math.max(0, (sData.questions?.length || 1) - 1));
+          setCurrentIndex(startIndex);
+          startQuestionTimer();
+          const started = Date.parse(sData.session?.started_at || '') || Date.now();
+          startedAtRef.current = started;
+          setElapsedMs(Date.now() - started);
+          setError('');
+          setStreamStage('');
+          setLoading(false);
+          return;
+        } catch (err) {
+          if (cancelled) return;
+          const e = err as Error & { nonRetryable?: boolean };
+          if (attempt === 0 && !e.nonRetryable) {
+            // Safe retry: server resumes an already-persisted active session instead of duplicating work.
+            await new Promise((r) => setTimeout(r, 1200));
+            if (cancelled) return;
+            setStreamStage('Reconnecting and resuming your session…');
+            continue;
+          }
+          setError(e instanceof Error ? e.message : 'Failed to load practice session');
+          setLoading(false);
+          return;
         }
-        const sData = await sessionRes.json();
-        setSession(sData.session);
-        setQuestions(sData.questions || []);
-        const startIndex = Math.min(sData.session?.questions_attempted || 0, Math.max(0, (sData.questions?.length || 1) - 1));
-        setCurrentIndex(startIndex);
-        startQuestionTimer();
-        const started = Date.parse(sData.session?.started_at || '') || Date.now();
-        startedAtRef.current = started;
-        setElapsedMs(Date.now() - started);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load practice session');
-      } finally {
-        setLoading(false);
       }
     }
-    load();
-  }, [projectId, requestedMode]);
+    void load();
+    return () => { cancelled = true; };
+  }, [projectId, requestedMode, retryNonce]);
 
   // Tick for timed modes and for visible per-question response timer.
   useEffect(() => {
@@ -441,18 +541,30 @@ function PracticeContent() {
     return (
       <div className="min-h-screen bg-background">
         <Navbar />
-        <div className="flex items-center justify-center pt-40"><Loader2 className="w-6 h-6 text-neon-green animate-spin" /></div>
+        <div className="flex flex-col items-center justify-center pt-40 px-6 text-center gap-4">
+          <Loader2 className="w-6 h-6 text-neon-green animate-spin" />
+          <p className="text-sm text-text-secondary">{streamStage || 'Building your adaptive practice session…'}</p>
+        </div>
       </div>
     );
   }
 
-  if (error && !project) {
+  if (error && (!project || !session || questions.length === 0)) {
     return (
       <div className="min-h-screen bg-background">
         <Navbar />
-        <div className="flex flex-col items-center justify-center pt-40 gap-4">
-          <p className="text-danger">{error}</p>
-          <Link href="/dashboard" className="text-neon-green hover:underline text-sm">Back to Dashboard</Link>
+        <div className="flex flex-col items-center justify-center pt-40 px-6 text-center gap-4">
+          <p className="text-danger max-w-md">{error}</p>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => { setError(''); setStreamStage(''); setLoading(true); setRetryNonce((n) => n + 1); }}
+              className="px-5 py-2.5 bg-neon-green/10 text-neon-green border border-neon-green/30 rounded-xl text-sm font-semibold hover:bg-neon-green/20 transition-all inline-flex items-center gap-2"
+            >
+              <RotateCcw className="w-4 h-4" /> Retry
+            </button>
+            <Link href="/dashboard" className="text-neon-green hover:underline text-sm">Back to Dashboard</Link>
+          </div>
         </div>
       </div>
     );

@@ -4,13 +4,52 @@ import { getAuthUser } from '@/lib/auth';
 import { DataRepository } from '@/lib/db';
 import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
 
+export const maxDuration = 60;
+
 const bodySchema = z.object({
   project_id: z.string().min(1),
   mode: z.enum(['adaptive', 'interview_battle', 'rapid_fire', 'claim_defender', 'scenario_lab', 'weakness_hunter', 'mock_interview']).optional(),
   manual_level: z.number().int().min(1).max(5).nullable().optional(),
   topic: z.string().max(120).nullable().optional(),
   question_limit: z.number().int().min(5).max(15).optional(),
+  stream: z.boolean().optional(),
 });
+
+/**
+ * NDJSON stream with immediate stage events + periodic heartbeats.
+ * Non-streaming session generation can otherwise write zero response bytes for tens of
+ * seconds, which triggers proxy idle-connection resets on serverless hosts.
+ */
+function sessionNdjsonStream(handler: (emit: (event: Record<string, unknown>) => void) => Promise<void>): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const emit = (event: Record<string, unknown>) => {
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          // client disconnected; keep session creation idempotent
+        }
+      };
+      const heartbeat = setInterval(() => emit({ type: 'ping' }), 5000);
+      try {
+        await handler(emit);
+      } catch (err: unknown) {
+        emit({ type: 'error', error: err instanceof Error ? err.message : 'Failed to create session' });
+      } finally {
+        clearInterval(heartbeat);
+        try { controller.close(); } catch { /* already closed */ }
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+    },
+  });
+}
 
 export async function POST(req: NextRequest) {
   const rl = checkRateLimit(getClientKey(req, 'practice:session'), 30, 10 * 60 * 1000);
@@ -22,13 +61,34 @@ export async function POST(req: NextRequest) {
     const parsed = bodySchema.safeParse(json);
     if (!parsed.success) return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
 
-    const { session, questions, resumed } = await DataRepository.getOrCreatePracticeSession(user.id, parsed.data.project_id, {
-      mode: parsed.data.mode,
-      manualLevel: parsed.data.manual_level ?? null,
-      topic: parsed.data.topic ?? null,
-      questionLimit: parsed.data.question_limit,
-    });
+    const body = parsed.data;
+    const options = {
+      mode: body.mode,
+      manualLevel: body.manual_level ?? null,
+      topic: body.topic ?? null,
+      questionLimit: body.question_limit,
+    };
+    const wantsStream = body.stream === true || req.headers.get('accept')?.includes('application/x-ndjson');
 
+    if (wantsStream) {
+      return sessionNdjsonStream(async (emit) => {
+        try {
+          emit({ type: 'stage', stage: 'blueprint', message: 'Building your adaptive question blueprint…' });
+          const result = await DataRepository.getOrCreatePracticeSession(user.id, body.project_id, options, {
+            deadlineMs: Date.now() + 35_000,
+            onProgress: (completed, total) => {
+              emit({ type: 'stage', stage: 'generating', message: `Prepared ${completed} of ${total} grounded questions…` });
+            },
+          });
+          emit({ type: 'result', result });
+        } catch (err: unknown) {
+          console.error('[practice/session] error:', err);
+          throw err;
+        }
+      });
+    }
+
+    const { session, questions, resumed } = await DataRepository.getOrCreatePracticeSession(user.id, body.project_id, options);
     return NextResponse.json({ session, questions, resumed });
   } catch (err) {
     console.error('[practice/session] error:', err);

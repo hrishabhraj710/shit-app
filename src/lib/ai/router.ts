@@ -23,6 +23,8 @@ export interface LLMCallOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Absolute epoch-ms wall-clock budget shared across primary and all fallback candidates. */
+  deadlineMs?: number;
   retries?: number;
   jsonMode?: boolean;
   model?: string; // explicit override; discouraged but supported (may use "provider::model")
@@ -136,8 +138,19 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
   let circuitBlocked = false;
   let totalBackoffMs = 0;
 
+  const deadlineMs = typeof options.deadlineMs === 'number' && Number.isFinite(options.deadlineMs)
+    ? options.deadlineMs
+    : undefined;
+
   const exec = async (): Promise<LLMResult> => {
+    let budgetExhausted = false;
     for (let i = 0; i < candidates.length; i++) {
+      if (deadlineMs !== undefined && now() >= deadlineMs - 200) {
+        errors.push('Timeout: total request time budget exceeded');
+        lastCategory = 'timeout';
+        budgetExhausted = true;
+        break;
+      }
       const ref = candidates[i];
       if (i > 0) fallbackUsed = true;
 
@@ -156,21 +169,39 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
 
       const adapter = getAdapter(ref.provider);
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        let remainingMs = deadlineMs !== undefined ? deadlineMs - now() : Number.POSITIVE_INFINITY;
+        if (remainingMs <= 300) {
+          errors.push('Timeout: total request time budget exceeded');
+          lastCategory = 'timeout';
+          budgetExhausted = true;
+          break;
+        }
         attempts++;
         if (attempt > 0) {
           retried = true;
-          const delay = Math.min(4000, Math.round(backoffBaseMs * 2 ** (attempt - 1)));
+          let delay = Math.min(4000, Math.round(backoffBaseMs * 2 ** (attempt - 1)));
+          if (Number.isFinite(remainingMs)) delay = Math.max(0, Math.min(delay, Math.floor(remainingMs - 350)));
           totalBackoffMs += delay;
-          await sleep(delay);
+          if (delay > 0) await sleep(delay);
+          remainingMs = deadlineMs !== undefined ? deadlineMs - now() : Number.POSITIVE_INFINITY;
+          if (remainingMs <= 250) {
+            errors.push('Timeout: total request time budget exceeded');
+            lastCategory = 'timeout';
+            budgetExhausted = true;
+            break;
+          }
         }
         const attemptStarted = now();
+        const perCallTimeout = Number.isFinite(remainingMs)
+          ? Math.max(250, Math.min(options.timeoutMs ?? policy.timeoutMs, Math.floor(remainingMs)))
+          : (options.timeoutMs ?? policy.timeoutMs);
         try {
           const out = await adapter.call({
             ref,
             messages,
             temperature: options.temperature ?? policy.temperature,
             maxTokens: options.maxTokens ?? policy.maxTokens,
-            timeoutMs: options.timeoutMs ?? policy.timeoutMs,
+            timeoutMs: perCallTimeout,
             jsonMode: options.jsonMode ?? policy.jsonMode,
           });
           const latencyMs = now() - started;
@@ -220,6 +251,7 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
           break;
         }
       }
+      if (budgetExhausted) break;
     }
 
     const latencyMs = now() - started;
@@ -270,6 +302,7 @@ export async function runLLMTaskJson<T>(params: {
   let lastMeta: LLMResult | null = null;
 
   for (let i = 0; i < attempts; i++) {
+    if (i > 0 && options.deadlineMs !== undefined && now() >= options.deadlineMs - 300) break;
     const meta = await runLLMTask(conversation, { ...options, task, jsonMode: true });
     lastMeta = meta;
     let parsed: unknown;

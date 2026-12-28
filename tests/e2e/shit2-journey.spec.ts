@@ -55,10 +55,21 @@ test.describe('SH!T 2.0 adaptive learning journey', () => {
     let captured: CapturedQuestion[] = [];
     await page.route('**/api/practice/session', async (route) => {
       const response = await route.fetch();
+      const raw = await response.text().catch(() => '');
       try {
-        const body = (await response.json()) as { questions?: CapturedQuestion[] };
+        const body = JSON.parse(raw) as { questions?: CapturedQuestion[] };
         if (Array.isArray(body.questions)) captured = body.questions;
-      } catch { /* response body not JSON; pass through unchanged */ }
+      } catch {
+        // NDJSON stream: capture questions from the final `result` event.
+        for (const line of raw.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const ev = JSON.parse(trimmed) as { type?: string; result?: { questions?: CapturedQuestion[] } };
+            if (ev.type === 'result' && Array.isArray(ev.result?.questions)) captured = ev.result.questions;
+          } catch { /* ping heartbeats or partial chunks */ }
+        }
+      }
       await route.fulfill({ response });
     });
 

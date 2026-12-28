@@ -34,11 +34,14 @@ function ndjsonStream(handler: (emit: (event: Record<string, unknown>) => void) 
           // client disconnected; the underlying work still completes idempotently
         }
       };
+      // Heartbeat prevents proxy idle resets during long free-tier model evaluations; clients ignore `ping` events.
+      const heartbeat = setInterval(() => emit({ type: 'ping' }), 5000);
       try {
         await handler(emit);
       } catch (err: unknown) {
         emit({ type: 'error', error: err instanceof Error ? err.message : 'Failed to submit answer' });
       } finally {
+        clearInterval(heartbeat);
         try { controller.close(); } catch { /* already closed */ }
       }
     },

@@ -87,6 +87,8 @@ export interface GenerateQuestionContext {
   conceptMap?: import('@/types').ConceptMap | null;
   cacheKey?: string;
   abortSignal?: AbortSignal;
+  /** Absolute epoch-ms overall generation budget for this question. */
+  deadlineMs?: number;
 }
 
 // MCQ-first at every level; open-ended reasoning is reserved for upper levels.
@@ -561,30 +563,38 @@ function buildGroundedMcq(
     (label: string) => `${prefix}Your project lists ${label}. Which documented implementation detail supports it?`,
     (label: string) => `${prefix}For ${label} in "${ctx.project.title}", which statement matches the documented implementation?`,
     (label: string) => `${prefix}Which documented evidence best substantiates ${label} for ${ctx.project.title}?`,
+    (label: string) => `${prefix}Within ${ctx.project.title}, which statement accurately connects ${label} to the documented work?`,
+    (label: string) => `${prefix}Which option describes how ${label} is used or supported in ${ctx.project.title}?`,
+    (label: string) => `${prefix}Based on your resume, what is documented about ${label} in ${ctx.project.title}?`,
+    (label: string) => `${prefix}Which implementation fact about ${label} can you defend from the ${ctx.project.title} documents?`,
   ];
 
   for (const preferred of candidates) {
-    const correctLabel = preferred.labels.find((l) => l.toLowerCase() === topic.toLowerCase()) || preferred.labels[0];
-    const distractorDetails = groundedDetails.filter((d) => d !== preferred.detail && !d.toLowerCase().includes(correctLabel.toLowerCase()));
-    if (distractorDetails.length < 3) continue;
-    const correctText = truncate(preferred.detail, 170);
-    const sorted = [...distractorDetails].sort((a, b) => Math.abs(a.length - correctText.length) - Math.abs(b.length - correctText.length));
-    const selectedDistractors = sorted.slice(0, 3).map((d) => truncate(d, 170));
-    for (const template of seededShuffle(templates, `${seed}:tpl`)) {
-      const stem = template(correctLabel);
-      if (isDuplicateQuestion(stem, history)) continue;
-      const shuffled = mcqFromFacts(stem, correctText, selectedDistractors, `${seed}:grounded-mcq`);
-      return {
-        question_text: stem,
-        options: shuffled.options,
-        correct_option: shuffled.correct_option,
-        explanation: `The project documents explicitly connect ${correctLabel} to: "${truncate(preferred.detail, 160)}". The other options describe different parts of the project rather than ${correctLabel}.`,
-        learning_objective: ctx.blueprint?.learning_objective || `Connect ${correctLabel} to the documented implementation of ${ctx.project.title}`,
-        source_type: preferred.detail.includes('%') || /\d+x|\d+ms|\d+%/.test(preferred.detail) ? 'resume_claim' : 'implementation_detail',
-        evidence_status: 'resume_only',
-        expected_points: [truncate(preferred.detail, 160)],
-        required_concepts: [correctLabel, ...preferred.labels.filter((l) => l !== correctLabel).slice(0, 2)],
-      };
+    const topicLabel = preferred.labels.find((l) => l.toLowerCase() === topic.toLowerCase());
+    const labelPool = uniqueStrings([...(topicLabel ? [topicLabel] : []), ...preferred.labels]);
+    for (const correctLabel of labelPool) {
+      const distractorDetails = groundedDetails.filter((d) => d !== preferred.detail && !d.toLowerCase().includes(correctLabel.toLowerCase()));
+      if (distractorDetails.length < 3) continue;
+      const correctText = truncate(preferred.detail, 170);
+      const sorted = [...distractorDetails].sort((a, b) => Math.abs(a.length - correctText.length) - Math.abs(b.length - correctText.length));
+      const selectedDistractors = sorted.slice(0, 3).map((d) => truncate(d, 170));
+      for (const template of seededShuffle(templates, `${seed}:tpl:${correctLabel}`)) {
+        const stem = template(correctLabel);
+        if (isDuplicateQuestion(stem, history)) continue;
+        const shuffled = mcqFromFacts(stem, correctText, selectedDistractors, `${seed}:grounded-mcq:${correctLabel}`);
+        if (new Set(shuffled.options.map((o) => o.toLowerCase())).size !== 4) continue;
+        return {
+          question_text: stem,
+          options: shuffled.options,
+          correct_option: shuffled.correct_option,
+          explanation: `The project documents explicitly connect ${correctLabel} to: "${truncate(preferred.detail, 160)}". The other options describe different parts of the project rather than ${correctLabel}.`,
+          learning_objective: ctx.blueprint?.learning_objective || `Connect ${correctLabel} to the documented implementation of ${ctx.project.title}`,
+          source_type: preferred.detail.includes('%') || /\d+x|\d+ms|\d+%/.test(preferred.detail) ? 'resume_claim' : 'implementation_detail',
+          evidence_status: 'resume_only',
+          expected_points: [truncate(preferred.detail, 160)],
+          required_concepts: [correctLabel, ...preferred.labels.filter((l) => l !== correctLabel).slice(0, 2)],
+        };
+      }
     }
   }
   return null;
@@ -701,7 +711,7 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
     switch (type) {
       case 'multiple_choice': {
         const answer = claim || detail || tech || concept || project.title;
-        const stems = claim
+        const baseStems = claim
           ? [
               `Which statement is a claim actually made about "${project.title}" in the resume or supporting documents?`,
               `Which quantitative outcome is explicitly stated for ${topic} in "${project.title}"?`,
@@ -714,7 +724,24 @@ export function buildFallbackQuestion(ctx: GenerateQuestionContext): QuestionDra
               `Which statement about ${topic} matches the documented architecture of "${project.title}"?`,
               `For "${project.title}", which component or decision is grounded in the project documents for ${topic}?`,
             ];
-        const questionTextRaw = pick(stems, `${seed}:mcq-stem`, stems[0]);
+        const focusLabels = uniqueStrings([topic, ...facts.concepts, ...facts.techs, ...facts.topics]);
+        const stemPool: string[] = [...baseStems];
+        for (const label of focusLabels) {
+          stemPool.push(
+            `Which documented aspect of ${label} matches the evidence in "${project.title}"?`,
+            `In "${project.title}", which statement about ${label} is grounded in your project records?`,
+            `For "${project.title}", which option accurately describes ${label} from your resume?`,
+            `Which choice about ${label} aligns with the documented ${project.title} work?`
+          );
+        }
+        const stemHistory = ctx.history || [];
+        const orderedStems = [
+          ...seededShuffle(baseStems, `${seed}:mcq-stem:base`),
+          ...seededShuffle(stemPool.slice(baseStems.length), `${seed}:mcq-stem:extra`),
+        ];
+        const questionTextRaw = orderedStems.find((s) => !isDuplicateQuestion(s, stemHistory))
+          ?? orderedStems.find((s) => !stemHistory.some((h) => h.trim().toLowerCase() === s.trim().toLowerCase()))
+          ?? pick(baseStems, `${seed}:mcq-stem`, baseStems[0]);
         const wrongOne = `The project explicitly rejects ${tech || 'its core stack'} and does not use it anywhere.`;
         const wrongTwo = `The project only produces static documentation and has no runtime implementation.`;
         const wrongThree = `No measurable outcome or implementation detail is described for this project.`;
@@ -1332,13 +1359,22 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
     return buildDedupFallbackQuestion(normalizedCtx, seed);
   }
 
+  if (normalizedCtx.abortSignal?.aborted) {
+    return buildDedupFallbackQuestion(normalizedCtx, seed);
+  }
+
   const history = normalizedCtx.history || [];
   const type = chooseQuestionType(normalizedCtx);
   const format = chooseResponseFormat(type, normalizedCtx);
 
   let lastReason = '';
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (normalizedCtx.abortSignal?.aborted) break;
+    if (ctx.deadlineMs !== undefined && Date.now() >= ctx.deadlineMs - 500) break;
     try {
+      const attemptDeadlineCap = Date.now() + (attempt === 0 ? 15000 : 10000);
+      const attemptDeadline = Math.min(ctx.deadlineMs ?? Number.POSITIVE_INFINITY, attemptDeadlineCap);
+      const callDeadlineMs = Number.isFinite(attemptDeadline) ? attemptDeadline : undefined;
       const systemPrompt = buildLLMSystemPrompt(normalizedCtx, type, format);
       const userPrompt =
         attempt === 0
@@ -1355,12 +1391,14 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
         ],
         schema: generatedQuestionSchema,
         attempts: 1,
-        cacheKey: normalizedCtx.cacheKey,
+        // Never reuse a cached LLM payload on retry: a rejected/cached stem would repeat verbatim.
+        cacheKey: attempt === 0 ? normalizedCtx.cacheKey : undefined,
         cacheTtlMs: 120_000,
         options: {
           temperature: attempt === 0 ? 0.45 : 0.6,
           maxTokens: 1000,
-          timeoutMs: 12000,
+          timeoutMs: 8000,
+          deadlineMs: callDeadlineMs,
           retries: 0,
         },
       });
@@ -1400,7 +1438,8 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
     } catch (err: unknown) {
       lastReason = err instanceof Error ? err.message : 'AI error';
       // Schema/timeout failures are not worth a second identical model call when the first already timed out.
-      if (/timed out|not configured|401|403/.test(lastReason)) break;
+      // Note: provider timeout errors read "Timeout after Nms", so match `timeout` case-insensitively too.
+      if (/timed out|timeout|not configured|401|403|circuit breaker/i.test(lastReason) || normalizedCtx.abortSignal?.aborted) break;
     }
   }
 
@@ -1445,6 +1484,9 @@ export interface BatchGenerationOptions {
   /** Bounded parallelism; 3 keeps free-tier rate limits safe while cutting wall latency. */
   concurrency?: number;
   signal?: AbortSignal;
+  /** Absolute epoch-ms budget: once reached, remaining slots fill instantly with grounded fallbacks. */
+  deadlineMs?: number;
+  onProgress?: (completed: number, total: number) => void;
 }
 
 /**
@@ -1460,10 +1502,54 @@ export async function generateQuestionBatch(
   const drafts: QuestionDraft[] = new Array(contexts.length);
   const history = [...(contexts[0]?.history || [])];
 
+  const finalizeSlot = (index: number, initialDraft: QuestionDraft) => {
+    let draft = initialDraft;
+    let validated = validateQuestionDraft(draft, contexts[index], history);
+    for (let retry = 1; retry <= 5 && !validated.ok; retry++) {
+      draft = buildFallbackQuestion({
+        ...contexts[index],
+        history: [...history],
+        seed: `${contexts[index].seed}:dedup:${retry}`,
+      });
+      validated = validateQuestionDraft(draft, contexts[index], history);
+    }
+    // Final safety net: never emit an exact duplicate stem, and prefer non-fuzzy-duplicates too.
+    if (!validated.ok) {
+      const hasExact = (text: string) =>
+        history.some((h) => h.trim().toLowerCase() === text.trim().toLowerCase());
+      let candidate = buildFallbackQuestion({ ...contexts[index], history: [...history], seed: `${contexts[index].seed}:final` });
+      for (let attempt = 0; attempt < 48; attempt++) {
+        const candidateClean = !hasExact(candidate.question_text) && !isDuplicateQuestion(candidate.question_text, history);
+        if (candidateClean) break;
+        const alt = buildFallbackQuestion({
+          ...contexts[index],
+          history: [...history],
+          seed: `${contexts[index].seed}:final:${attempt}`,
+        });
+        const altExactFree = !hasExact(alt.question_text);
+        const altFuzzyFree = !isDuplicateQuestion(alt.question_text, history);
+        if (altExactFree && (altFuzzyFree || hasExact(candidate.question_text))) {
+          candidate = alt;
+        }
+      }
+      drafts[index] = candidate;
+    } else {
+      drafts[index] = validated.question!;
+    }
+    history.push(drafts[index].question_text);
+  };
+
+  const outOfTime = () =>
+    Boolean(options.signal?.aborted) ||
+    (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs);
+
   for (let start = 0; start < contexts.length; start += concurrency) {
-    if (options.signal?.aborted) {
-      // Cancelled: fill remaining slots instantly with deterministic grounded questions.
-      for (let i = start; i < contexts.length; i++) drafts[i] = buildFallbackQuestion(contexts[i]);
+    if (outOfTime()) {
+      // Cancelled or budget exhausted: fill remaining slots instantly with deduplicated, validated grounded fallbacks.
+      for (let i = start; i < contexts.length; i++) {
+        finalizeSlot(i, buildDedupFallbackQuestion({ ...contexts[i], history: [...history] }, contexts[i].seed || `fallback:${i}`));
+      }
+      options.onProgress?.(drafts.filter(Boolean).length, contexts.length);
       break;
     }
     const wave = contexts.slice(start, start + concurrency);
@@ -1472,36 +1558,19 @@ export async function generateQuestionBatch(
         ...ctx,
         history: [...history],
         abortSignal: options.signal,
+        deadlineMs: options.deadlineMs !== undefined
+          ? Math.min(ctx.deadlineMs ?? Number.POSITIVE_INFINITY, options.deadlineMs)
+          : ctx.deadlineMs,
       }))
     );
     results.forEach((res, offset) => {
       const index = start + offset;
-      let draft = res.status === 'fulfilled' ? res.value : buildFallbackQuestion({ ...contexts[index], history: [...history] });
-      let validated = validateQuestionDraft(draft, contexts[index], history);
-      for (let retry = 1; retry <= 5 && !validated.ok; retry++) {
-        draft = buildFallbackQuestion({
-          ...contexts[index],
-          history: [...history],
-          seed: `${contexts[index].seed}:dedup:${retry}`,
-        });
-        validated = validateQuestionDraft(draft, contexts[index], history);
-      }
-      // Final safety net: only accept the fallback if it is not a duplicate of earlier items.
-      if (!validated.ok) {
-        let candidate = buildFallbackQuestion({ ...contexts[index], history: [...history], seed: `${contexts[index].seed}:final` });
-        for (let attempt = 0; attempt < 8 && isDuplicateQuestion(candidate.question_text, history); attempt++) {
-          candidate = buildFallbackQuestion({
-            ...contexts[index],
-            history: [...history],
-            seed: `${contexts[index].seed}:final:${attempt}`,
-          });
-        }
-        drafts[index] = candidate;
-      } else {
-        drafts[index] = validated.question!;
-      }
-      history.push(drafts[index].question_text);
+      const initialDraft = res.status === 'fulfilled'
+        ? res.value
+        : buildFallbackQuestion({ ...contexts[index], history: [...history] });
+      finalizeSlot(index, initialDraft);
     });
+    options.onProgress?.(drafts.filter(Boolean).length, contexts.length);
   }
   return drafts;
 }

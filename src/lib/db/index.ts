@@ -672,7 +672,8 @@ export class DataRepository {
     static async getOrCreatePracticeSession(
     userId: string,
     projectId: string,
-    options: { mode?: InterviewMode; manualLevel?: number | null; topic?: string | null; questionLimit?: number } = {}
+    options: { mode?: InterviewMode; manualLevel?: number | null; topic?: string | null; questionLimit?: number } = {},
+    hooks?: { signal?: AbortSignal; deadlineMs?: number; onProgress?: (completed: number, total: number) => void }
   ): Promise<{ session: PracticeSession; questions: Question[]; resumed: boolean }> {
     const requestedMode = options.mode || 'adaptive';
     const config = getModeConfig(requestedMode);
@@ -765,9 +766,14 @@ export class DataRepository {
       history,
       recentAttempts,
       seed: `${sessionId}:${item.order_index}:${item.concept_id || item.topic}`,
-      cacheKey: reusedConceptMap ? `q:${conceptMap.fingerprint}:${item.difficulty}:${item.response_format}:${item.concept_id}` : undefined,
+      cacheKey: reusedConceptMap ? `q:${conceptMap.fingerprint}:${item.order_index}:${item.difficulty}:${item.response_format}:${item.question_type}:${item.concept_id || item.topic}` : undefined,
     }));
-    const drafts = await generateQuestionBatch(contexts, { concurrency: 3 });
+    const drafts = await generateQuestionBatch(contexts, {
+      concurrency: 4,
+      signal: hooks?.signal,
+      deadlineMs: hooks?.deadlineMs ?? Date.now() + 42_000,
+      onProgress: hooks?.onProgress,
+    });
     const questions: Question[] = drafts.map((draft, i) => draftToQuestion(draft, {
       id: id('q'),
       userId,

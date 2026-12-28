@@ -16,6 +16,8 @@ export interface OpenRouterCallOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Absolute epoch-ms budget across primary and fallback providers. */
+  deadlineMs?: number;
   retries?: number;
   retryDelayMs?: number;
   jsonMode?: boolean;
@@ -62,6 +64,7 @@ export async function callOpenRouter(messages: OpenRouterMessage[], options: Ope
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     timeoutMs: options.timeoutMs,
+    deadlineMs: options.deadlineMs,
     retries: options.retries,
     jsonMode: options.jsonMode,
     model: options.model,
