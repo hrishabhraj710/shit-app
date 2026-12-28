@@ -492,6 +492,34 @@ function PracticeContent() {
     }
   }
 
+  function handleRestartSession() {
+    setSessionComplete(false);
+    setSession(null);
+    setQuestions([]);
+    setEvaluation(null);
+    setReport(null);
+    setAward(null);
+    setSessionXp(0);
+    setAchievements([]);
+    setConceptsImproved([]);
+    setConceptsMastered([]);
+    setNextChallenge(null);
+    setSessionStats({ correct: 0, total: 0, accuracy: 0, averageScore: 0 });
+    setCurrentIndex(0);
+    setSelectedOption(null);
+    setTextAnswer('');
+    setNumericAnswer('');
+    setConfidence(null);
+    setHintShown(false);
+    setDetailsShown(false);
+    setPaused(false);
+    setSkippedIds([]);
+    setError('');
+    setStreamStage('');
+    setLoading(true);
+    setRetryNonce((n) => n + 1);
+  }
+
   function handleNext() {
     if (!evaluation) return;
     if (evaluation.session_stats.is_session_complete) {
@@ -653,7 +681,7 @@ function PracticeContent() {
               <button onClick={() => router.push(`/projects/${projectId}`)} className="px-5 py-2.5 bg-surface-2 border border-border text-text-primary rounded-xl text-sm font-medium hover:bg-surface-3 transition-all flex items-center gap-2">
                 <ArrowLeft className="w-4 h-4" /> Back to Project
               </button>
-              <button onClick={() => router.refresh()} className="px-5 py-2.5 bg-surface-2 border border-border text-text-primary rounded-xl text-sm font-medium hover:bg-surface-3 transition-all flex items-center gap-2">
+              <button onClick={handleRestartSession} className="px-5 py-2.5 bg-surface-2 border border-border text-text-primary rounded-xl text-sm font-medium hover:bg-surface-3 transition-all flex items-center gap-2">
                 <RotateCcw className="w-4 h-4" /> Practice Again
               </button>
               <Link href="/mastery" className="px-5 py-2.5 bg-neon-green/10 text-neon-green border border-neon-green/30 rounded-xl text-sm font-semibold hover:bg-neon-green/20 transition-all">View Mastery →</Link>
