@@ -9,8 +9,8 @@ export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   const user = await getAuthUser();
-  const fail = (message: string, to = '/dashboard') => {
-    const safeTo = to === '/login' ? '/login' : sanitizeReturnTo(to, '/dashboard');
+  const fail = (message: string, to = '/#upload') => {
+    const safeTo = to === '/login' ? '/login' : sanitizeReturnTo(to, '/#upload');
     const url = new URL(safeTo, req.nextUrl.origin);
     url.searchParams.set('github_error', message.slice(0, 120));
     const res = NextResponse.redirect(url);
@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
     last_error: null,
   });
 
-  const ok = new URL(sanitizeReturnTo(stateCheck.returnTo, '/dashboard'), req.nextUrl.origin);
+  const ok = new URL(sanitizeReturnTo(stateCheck.returnTo, '/#upload'), req.nextUrl.origin);
   ok.searchParams.set('github', 'connected');
   const res = NextResponse.redirect(ok);
   clearOAuthStateCookies(res);

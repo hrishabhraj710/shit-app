@@ -196,7 +196,10 @@ describe('GitHub OAuth routes: connect -> callback -> status/repos -> disconnect
     delete process.env.GITHUB_CLIENT_ID;
     const unconfigured = await connectRoute(makeReq('https://shit-app-seven.vercel.app/api/github/connect'));
     expect(unconfigured.status).toBe(307);
-    expect(unconfigured.headers.get('location')).toBe('https://shit-app-seven.vercel.app/dashboard?github_error=not_configured');
+    const uncLoc = new URL(unconfigured.headers.get('location')!);
+    expect(uncLoc.origin).toBe('https://shit-app-seven.vercel.app');
+    expect(uncLoc.hash).toBe('#upload');
+    expect(uncLoc.searchParams.get('github_error')).toBe('not_configured');
   });
 
   it('initiates OAuth with read:user scope, state cookie, and configured redirect_uri; rejects bad state in callback without token exchange', async () => {

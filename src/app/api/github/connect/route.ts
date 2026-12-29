@@ -5,20 +5,20 @@ import { createOAuthState, getGitHubOAuthScopes, githubRedirectUri, isGitHubOAut
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
+  const returnTo = sanitizeReturnTo(req.nextUrl.searchParams.get('returnTo'), '/#upload');
   const user = await getAuthUser();
   if (!user) {
     const login = new URL('/login', req.nextUrl.origin);
-    login.searchParams.set('next', '/dashboard?github=connect');
+    login.searchParams.set('next', returnTo);
     return NextResponse.redirect(login);
   }
 
   if (!isGitHubOAuthConfigured()) {
-    const url = new URL('/dashboard', req.nextUrl.origin);
+    const url = new URL(returnTo, req.nextUrl.origin);
     url.searchParams.set('github_error', 'not_configured');
     return NextResponse.redirect(url);
   }
 
-  const returnTo = sanitizeReturnTo(req.nextUrl.searchParams.get('returnTo'), '/dashboard');
   const state = await createOAuthState(returnTo);
 
   const auth = new URL('https://github.com/login/oauth/authorize');
