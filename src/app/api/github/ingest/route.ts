@@ -27,6 +27,11 @@ export async function POST(req: NextRequest) {
   try {
     await DataRepository.updateGitHubIngestionJob(user.id, job.id, { status: 'running', stage: 'Fetching repository metadata…', progress: 5, started_at: new Date().toISOString() });
     const meta = await fetchRepoMeta(token, owner, repoName);
+    if (meta.private) {
+      const msg = 'Private repositories are not ingested via classic OAuth (requires repo write scope). Only public repositories are supported with read:user.';
+      await DataRepository.updateGitHubIngestionJob(user.id, job.id, { status: 'failed', stage: 'Private repository skipped', error: msg, completed_at: new Date().toISOString() });
+      return NextResponse.json({ error: msg }, { status: 403 });
+    }
     const branch = meta.default_branch || 'main';
     await DataRepository.updateGitHubIngestionJob(user.id, job.id, { stage: `Resolving default branch (${branch})…`, progress: 8 });
 

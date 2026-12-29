@@ -59,6 +59,9 @@ export async function listViewerRepos(token: string, page = 1, perPage = 50): Pr
   url.searchParams.set('per_page', String(Math.min(100, Math.max(1, perPage))));
   url.searchParams.set('page', String(page));
   url.searchParams.set('sort', 'updated');
+  // Only list public repositories: classic OAuth with read:user cannot read private repos,
+  // and SH!T never ingests private repositories via classic OAuth tokens.
+  url.searchParams.set('visibility', 'public');
   url.searchParams.set('affiliation', 'owner,collaborator,organization_member');
   const res = await fetch(url.toString(), {
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'shit-app', 'X-GitHub-Api-Version': '2022-11-28' },

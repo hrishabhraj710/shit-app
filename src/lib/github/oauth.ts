@@ -1,5 +1,4 @@
-﻿import { cookies } from 'next/headers';
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 
 const STATE_COOKIE = 'shit_github_oauth_state';
@@ -46,23 +45,31 @@ export function githubRedirectUri(req: NextRequest): string {
   return `${origin}/api/github/callback`;
 }
 
+/** Only allow same-origin relative paths; block protocol-relative (`//host`), backslash, and external URLs. */
+export function sanitizeReturnTo(raw: string | null | undefined, fallback = '/dashboard'): string {
+  if (!raw || typeof raw !== 'string') return fallback;
+  const v = raw.trim();
+  if (!v.startsWith('/') || v.startsWith('//') || v.includes('\\') || /[\r\n]/.test(v)) return fallback;
+  return v;
+}
+
 export async function createOAuthState(returnTo: string): Promise<string> {
-  const payload = { nonce: randomBytes(16).toString('hex'), returnTo: returnTo.startsWith('/') ? returnTo : '/dashboard', iat: Date.now() };
+  const payload = { nonce: randomBytes(16).toString('hex'), returnTo: sanitizeReturnTo(returnTo), iat: Date.now() };
   const body = b64u(JSON.stringify(payload));
   return `${body}.${sign(body)}`;
 }
 
-export async function setOAuthStateCookie(state: string, returnTo: string): Promise<void> {
-  const store = await cookies();
+/** Set OAuth state + return-to cookies explicitly on the redirect NextResponse so Set-Cookie is emitted on redirects. */
+export function setOAuthStateCookiesOnResponse(res: NextResponse, state: string, returnTo: string): void {
   const opts = { httpOnly: true, sameSite: 'lax' as const, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: STATE_MAX_AGE };
-  store.set(STATE_COOKIE, state, opts);
-  store.set(RETURN_COOKIE, returnTo, opts);
+  res.cookies.set(STATE_COOKIE, state, opts);
+  res.cookies.set(RETURN_COOKIE, sanitizeReturnTo(returnTo), opts);
 }
 
 export async function readAndClearOAuthState(req: NextRequest): Promise<{ ok: boolean; returnTo: string; error?: string }> {
   const state = req.nextUrl.searchParams.get('state') || '';
   const cookieState = req.cookies.get(STATE_COOKIE)?.value || '';
-  const returnTo = req.cookies.get(RETURN_COOKIE)?.value || '/dashboard';
+  const returnTo = sanitizeReturnTo(req.cookies.get(RETURN_COOKIE)?.value, '/dashboard');
   // Response cookie clearing is handled by the callback route via clearOAuthStateCookies.
   if (!state || !cookieState || state !== cookieState) return { ok: false, returnTo, error: 'Invalid OAuth state.' };
   const [body, sig] = state.split('.');
@@ -73,7 +80,7 @@ export async function readAndClearOAuthState(req: NextRequest): Promise<{ ok: bo
   try {
     const payload = JSON.parse(b64uDec(body)) as { iat?: number; returnTo?: string };
     if (!payload.iat || Date.now() - payload.iat > STATE_MAX_AGE * 1000) return { ok: false, returnTo, error: 'OAuth state expired.' };
-    return { ok: true, returnTo: typeof payload.returnTo === 'string' && payload.returnTo.startsWith('/') ? payload.returnTo : returnTo };
+    return { ok: true, returnTo: sanitizeReturnTo(payload.returnTo, returnTo) };
   } catch {
     return { ok: false, returnTo, error: 'Invalid OAuth state payload.' };
   }

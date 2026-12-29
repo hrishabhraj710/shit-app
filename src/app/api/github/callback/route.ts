@@ -3,14 +3,15 @@ import { getAuthUser } from '@/lib/auth';
 import { DataRepository } from '@/lib/db';
 import { exchangeCodeForToken, fetchGitHubViewer } from '@/lib/github/api';
 import { encryptSecret } from '@/lib/github/crypto';
-import { clearOAuthStateCookies, githubRedirectUri, readAndClearOAuthState } from '@/lib/github/oauth';
+import { clearOAuthStateCookies, githubRedirectUri, readAndClearOAuthState, sanitizeReturnTo } from '@/lib/github/oauth';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   const user = await getAuthUser();
   const fail = (message: string, to = '/dashboard') => {
-    const url = new URL(to, req.nextUrl.origin);
+    const safeTo = to === '/login' ? '/login' : sanitizeReturnTo(to, '/dashboard');
+    const url = new URL(safeTo, req.nextUrl.origin);
     url.searchParams.set('github_error', message.slice(0, 120));
     const res = NextResponse.redirect(url);
     clearOAuthStateCookies(res);
@@ -58,7 +59,7 @@ export async function GET(req: NextRequest) {
     last_error: null,
   });
 
-  const ok = new URL(stateCheck.returnTo || '/dashboard', req.nextUrl.origin);
+  const ok = new URL(sanitizeReturnTo(stateCheck.returnTo, '/dashboard'), req.nextUrl.origin);
   ok.searchParams.set('github', 'connected');
   const res = NextResponse.redirect(ok);
   clearOAuthStateCookies(res);

@@ -63,7 +63,7 @@ export default function LandingPage() {
             </a>
           </div>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-ink-muted">
-            <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5 text-success" /> Read-only GitHub access</span>
+            <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5 text-success" /> GitHub public repo evidence (no write scopes)</span>
             <span className="inline-flex items-center gap-1.5"><Target className="h-3.5 w-3.5 text-accent" /> 85% MCQ-first, 5 levels</span>
             <span className="inline-flex items-center gap-1.5"><Zap className="h-3.5 w-3.5 text-warning" /> Transparent XP breakdown</span>
           </div>
