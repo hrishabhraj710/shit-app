@@ -23,6 +23,8 @@ vi.mock('next/headers', () => ({
 import { POST as login } from '../src/app/api/auth/login/route';
 import { POST as upload } from '../src/app/api/upload/route';
 import { POST as practiceSession, maxDuration } from '../src/app/api/practice/session/route';
+import { POST as submitAnswer } from '../src/app/api/practice/submit/route';
+import { GET as sessionReport } from '../src/app/api/sessions/[id]/report/route';
 
 const RESUME_TEXT = `Nadia Chen
 Senior Backend Engineer
@@ -335,5 +337,82 @@ describe('POST /api/practice/session streaming contract and bounded route config
     expect(missingRes.status).toBe(200);
     const missingEvents = (await missingRes.text()).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(missingEvents.some((e) => e.type === 'error' && /not found/i.test(String(e.error)))).toBe(true);
+  }, 30_000);
+
+  it('serves reports for completed non-mock sessions via GET /api/sessions/[id]/report without completing active sessions', async () => {
+    cookieStore.clear();
+    const loginRes = await login(req('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'demo' }) }));
+    expect(loginRes.status).toBe(200);
+    captureSession(loginRes);
+    const userId = ((await loginRes.json()) as { user: { id: string } }).user.id;
+    createdUserIds.push(userId);
+
+    const form = new FormData();
+    form.append('resume', new File([RESUME_TEXT], 'nadia-report.txt', { type: 'text/plain' }));
+    const up = await upload(req('/api/upload', { method: 'POST', body: form }));
+    expect(up.status).toBe(200);
+    const projectId = ((await up.json()) as { project_ids: string[] }).project_ids[0];
+
+    const sessRes = await practiceSession(req('/api/practice/session', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId, mode: 'adaptive', question_limit: 5 }),
+    }));
+    expect(sessRes.status).toBe(200);
+    const sessData = (await sessRes.json()) as { session: { id: string }; questions: Array<{ id: string; response_format: string }> };
+    const sessionId = sessData.session.id;
+
+    const reportUrl = `http://localhost:3000/api/sessions/${sessionId}/report`;
+    const activeReportRes = await sessionReport(new Request(reportUrl), { params: Promise.resolve({ id: sessionId }) });
+    expect(activeReportRes.status).toBe(200);
+    const activeBody = (await activeReportRes.json()) as { session: { status: string }; report: unknown };
+    expect(activeBody.report).toBeNull();
+    expect(activeBody.session.status).toBe('active');
+
+    const queue = [...sessData.questions];
+    const answered = new Set<string>();
+    let complete = false;
+    for (let guard = 0; guard < 20 && queue.length > 0; guard++) {
+      const q = queue.shift()!;
+      if (answered.has(q.id)) continue;
+      answered.add(q.id);
+      const answerPayload = q.response_format === 'multiple_choice'
+        ? { selected_option: 'A', response: { selected_option: 'A' } }
+        : q.response_format === 'numerical'
+          ? { response: { numeric_value: 42 } }
+          : { response: { text: 'Idempotent consumers and PostgreSQL write-ahead snapshots preserve consistency and throughput.' } };
+      const subRes = await submitAnswer(req('/api/practice/submit', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId,
+          project_id: projectId,
+          question_id: q.id,
+          ...answerPayload,
+          time_spent_ms: 12_000,
+        }),
+      }));
+      expect(subRes.status).toBe(200);
+      const sub = (await subRes.json()) as { session_stats: { is_session_complete: boolean }; next_question?: { id: string; response_format: string } | null };
+      if (sub.next_question && !answered.has(sub.next_question.id)) queue.push(sub.next_question);
+      if (sub.session_stats.is_session_complete) { complete = true; break; }
+    }
+    expect(complete).toBe(true);
+
+    const doneReportRes = await sessionReport(new Request(reportUrl), { params: Promise.resolve({ id: sessionId }) });
+    expect(doneReportRes.status).toBe(200);
+    const doneBody = (await doneReportRes.json()) as {
+      session: { status: string };
+      report: { readiness: string; overall_score: number; summary: string } | null;
+    };
+    expect(doneBody.session.status).toBe('completed');
+    expect(doneBody.report).toBeTruthy();
+    expect(typeof doneBody.report!.readiness).toBe('string');
+    expect(typeof doneBody.report!.overall_score).toBe('number');
+    expect(typeof doneBody.report!.summary).toBe('string');
+
+    const cachedRes = await sessionReport(new Request(reportUrl), { params: Promise.resolve({ id: sessionId }) });
+    const cachedBody = (await cachedRes.json()) as { report: { summary: string; overall_score: number } | null };
+    expect(cachedBody.report?.summary).toBe(doneBody.report!.summary);
+    expect(cachedBody.report?.overall_score).toBe(doneBody.report!.overall_score);
   }, 30_000);
 });

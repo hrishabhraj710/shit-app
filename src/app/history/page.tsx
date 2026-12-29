@@ -29,6 +29,7 @@ export default function HistoryPage() {
   const [error, setError] = useState('');
   const [activeReport, setActiveReport] = useState<{ title: string; report: MockInterviewReport } | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState('');
 
   const load = useCallback(async (projectId: string, signal?: AbortSignal) => {
     try {
@@ -105,11 +106,18 @@ export default function HistoryPage() {
 
   async function openReport(session: SessionSummary) {
     setReportLoading(true);
+    setReportError('');
     try {
       const res = await fetch(`/api/sessions/${session.id}/report`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as { report?: MockInterviewReport | null };
-      if (data.report) setActiveReport({ title: `${session.project_title} · ${session.mode.replaceAll('_', ' ')}`, report: data.report });
+      const data = (await res.json().catch(() => ({}))) as { report?: MockInterviewReport | null; error?: string };
+      if (!res.ok) throw new Error(data.error || `Failed to load report (${res.status})`);
+      if (data.report) {
+        setActiveReport({ title: `${session.project_title} · ${session.mode.replaceAll('_', ' ')}`, report: data.report });
+      } else {
+        setReportError('No report is available for this session yet. Complete the session and try again.');
+      }
+    } catch (err: unknown) {
+      setReportError(err instanceof Error ? err.message : 'Failed to load session report');
     } finally {
       setReportLoading(false);
     }
@@ -129,6 +137,9 @@ export default function HistoryPage() {
           <Alert tone="danger" title="History unavailable" action={<Button size="sm" variant="outline" onClick={() => void load(selectedProject)}><RefreshCw className="h-3.5 w-3.5" /> Try again</Button>}>
             {error}
           </Alert>
+        )}
+        {reportError && (
+          <Alert tone="danger" title="Report unavailable">{reportError}</Alert>
         )}
 
         {loading ? (
