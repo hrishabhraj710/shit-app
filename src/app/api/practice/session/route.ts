@@ -88,7 +88,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const { session, questions, resumed } = await DataRepository.getOrCreatePracticeSession(user.id, body.project_id, options);
+    const { session, questions, resumed } = await DataRepository.getOrCreatePracticeSession(
+      user.id,
+      body.project_id,
+      options,
+      { deadlineMs: Date.now() + 30_000 }
+    );
     return NextResponse.json({ session, questions, resumed });
   } catch (err) {
     console.error('[practice/session] error:', err);
