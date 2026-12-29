@@ -339,6 +339,57 @@ describe('POST /api/practice/session streaming contract and bounded route config
     expect(missingEvents.some((e) => e.type === 'error' && /not found/i.test(String(e.error)))).toBe(true);
   }, 30_000);
 
+  it('non-streaming JSON mode returns a full 10-question plain JSON batch under the 30s proxy idle-reset window when LLMs hang', async () => {
+    cookieStore.clear();
+    process.env.OPENROUTER_API_KEY = 'sk-or-testkey1234567890abcdef1234567890';
+    process.env.AI_DISABLE_EXTERNAL_CALLS = 'false';
+    process.env.AI_FORCE_DETERMINISTIC = 'false';
+    resetProviderHealth();
+
+    const loginRes = await login(req('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'demo' }) }));
+    expect(loginRes.status).toBe(200);
+    captureSession(loginRes);
+    const userId = ((await loginRes.json()) as { user: { id: string } }).user.id;
+    createdUserIds.push(userId);
+
+    const form = new FormData();
+    form.append('resume', new File([RESUME_TEXT], 'nadia-hang.txt', { type: 'text/plain' }));
+    const up = await upload(req('/api/upload', { method: 'POST', body: form }));
+    expect(up.status).toBe(200);
+    const projectId = ((await up.json()) as { project_ids: string[] }).project_ids[0];
+
+    // Now make all outbound LLM HTTP calls hang until their AbortSignal fires.
+    const realFetch = global.fetch;
+    global.fetch = vi.fn(hangingFetch) as unknown as typeof fetch;
+    try {
+      const started = Date.now();
+      const jsonRes = await practiceSession(req('/api/practice/session', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: JSON.stringify({ project_id: projectId, mode: 'adaptive', question_limit: 10 }),
+      }));
+      const elapsed = Date.now() - started;
+      expect(jsonRes.status).toBe(200);
+      expect(jsonRes.headers.get('content-type')).toContain('application/json');
+      expect(elapsed).toBeLessThan(26_000);
+      const data = (await jsonRes.json()) as { session: { id: string }; questions: Array<{ question_text: string; response_format?: string; options?: string[]; correct_option?: string }>; resumed: boolean };
+      expect(data.session.id).toBeTruthy();
+      expect(data.questions).toHaveLength(10);
+      expect(new Set(data.questions.map((q) => q.question_text)).size).toBe(10);
+      const mcqRatio = data.questions.filter((q) => q.response_format === 'multiple_choice').length / data.questions.length;
+      expect(mcqRatio).toBeGreaterThanOrEqual(0.85);
+      for (const q of data.questions) {
+        if (q.response_format === 'multiple_choice') {
+          expect(q.options).toHaveLength(4);
+          expect(q.correct_option).toBeTruthy();
+        }
+      }
+    } finally {
+      global.fetch = realFetch;
+      resetProviderHealth();
+    }
+  }, 40_000);
+
   it('serves reports for completed non-mock sessions via GET /api/sessions/[id]/report without completing active sessions', async () => {
     cookieStore.clear();
     const loginRes = await login(req('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'demo' }) }));

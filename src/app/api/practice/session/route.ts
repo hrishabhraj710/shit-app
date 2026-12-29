@@ -88,11 +88,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Non-streaming callers receive no heartbeat bytes until the final JSON response. Keep the
+    // generation budget at 20s (plus <2s persistence overhead) so responses arrive well before
+    // ~30s proxy idle-connection resets. Streaming NDJSON (35s budget + 5s heartbeats) is preferred.
     const { session, questions, resumed } = await DataRepository.getOrCreatePracticeSession(
       user.id,
       body.project_id,
       options,
-      { deadlineMs: Date.now() + 30_000 }
+      { deadlineMs: Date.now() + 20_000 }
     );
     return NextResponse.json({ session, questions, resumed });
   } catch (err) {
