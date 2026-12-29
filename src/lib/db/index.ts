@@ -139,6 +139,11 @@ function emptyWorkspace(userId: string, profile?: Partial<Profile>): WorkspaceSt
     streaks: defaultStreak(userId),
     uploadJobs: [],
     daily_stats: {},
+    conceptMaps: {},
+    gameplay: emptyGameplay(now),
+    githubConnection: null,
+    githubSnapshots: {},
+    githubJobs: [],
     created_at: now,
     updated_at: now,
   };
@@ -168,6 +173,9 @@ function normalizeWorkspace(raw: WorkspaceState | null | undefined, userId: stri
     daily_stats: raw.daily_stats && typeof raw.daily_stats === 'object' ? raw.daily_stats : {},
     conceptMaps: raw.conceptMaps && typeof raw.conceptMaps === 'object' ? raw.conceptMaps : {},
     gameplay: normalizeGameplay(raw.gameplay),
+    githubConnection: raw.githubConnection ?? null,
+    githubSnapshots: raw.githubSnapshots && typeof raw.githubSnapshots === 'object' ? raw.githubSnapshots : {},
+    githubJobs: Array.isArray(raw.githubJobs) ? raw.githubJobs : [],
     created_at: raw.created_at || base.created_at,
     updated_at: raw.updated_at || base.updated_at,
   };
@@ -1765,6 +1773,11 @@ static async submitAnswer(
   static async deleteUserData(userId: string): Promise<void> {
     await mutateWorkspace(userId, (state) => {
       const fresh = emptyWorkspace(userId, { full_name: state.profile.full_name, email: state.profile.email });
+      // Object.assign only overwrites keys present on `fresh`; delete every own property first so
+      // optional fields (gameplay XP/mastery, conceptMaps, GitHub tokens/snapshots/jobs) cannot survive deletion.
+      for (const key of Object.keys(state)) {
+        delete (state as unknown as Record<string, unknown>)[key];
+      }
       Object.assign(state, fresh);
       return null;
     });
