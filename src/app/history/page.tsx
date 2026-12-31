@@ -262,12 +262,46 @@ export default function HistoryPage() {
         open={Boolean(activeReport)}
         onClose={() => setActiveReport(null)}
         title={activeReport?.title || 'Session report'}
-        description={activeReport ? `Readiness: ${activeReport.report.readiness.replaceAll('_', ' ')} · Score ${activeReport.report.overall_score}/100` : undefined}
+        description={activeReport ? `${activeReport.report.report_kind === 'project_technical' || /project technical/.test(activeReport.title) ? 'Project Mastery & Technical Report' : 'Session report'} · Readiness: ${activeReport.report.readiness.replaceAll('_', ' ')} · Score ${activeReport.report.overall_score}/100` : undefined}
         footer={<Button variant="outline" onClick={() => setActiveReport(null)}><X className="h-4 w-4" /> Close</Button>}
       >
         {activeReport && (
           <div className="space-y-3 text-sm text-ink-secondary">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="accent">{activeReport.report.report_kind === 'project_technical' || /project technical/.test(activeReport.title) ? 'Project Mastery & Technical Report' : 'Mock interview report'}</Badge>
+              {typeof activeReport.report.accuracy === 'number' && <Badge tone="neutral">Accuracy {activeReport.report.accuracy}%</Badge>}
+              {typeof activeReport.report.difficulty_achieved === 'number' && activeReport.report.difficulty_achieved > 0 && <Badge tone="neutral">Max difficulty L{activeReport.report.difficulty_achieved}</Badge>}
+              {activeReport.report.average_response_time_ms ? <Badge tone="neutral">{Math.round(activeReport.report.average_response_time_ms / 1000)}s avg</Badge> : null}
+              {typeof activeReport.report.xp_earned === 'number' && <Badge tone="success">+{activeReport.report.xp_earned} XP</Badge>}
+            </div>
             <p>{activeReport.report.summary}</p>
+            {activeReport.report.dimensions && (
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-ink">Required dimension scores</p>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {Object.entries(activeReport.report.dimensions).map(([k, v]) => (
+                    <div key={k} className="flex items-center justify-between rounded-lg bg-surface-subtle px-2.5 py-1.5">
+                      <span>{k.replaceAll('_', ' ')}</span><b className="text-ink">{v}</b>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {activeReport.report.concept_mastery_changes?.length > 0 && (
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-ink">Concept mastery</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeReport.report.concept_mastery_changes.map((c, i) => (
+                    <Badge key={i} tone={c.after === 'mastered' ? 'success' : c.after === 'proficient' ? 'accent' : 'neutral'}>{c.concept}: {c.before && `${c.before} → `}{c.after} ({c.score})</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!!activeReport.report.concepts_mastered?.length && <p>Mastered: {activeReport.report.concepts_mastered.join(', ')}</p>}
+            {!!activeReport.report.concepts_improved?.length && <p>Improved: {activeReport.report.concepts_improved.join(', ')}</p>}
+            {activeReport.report.recommended_next_challenges?.length > 0 && (
+              <CardHeader title="Recommended next challenges" subtitle={activeReport.report.recommended_next_challenges.join('; ')} />
+            )}
             {activeReport.report.strengths?.length > 0 && (
               <CardHeader title="Strengths" subtitle={activeReport.report.strengths.join('; ')} />
             )}

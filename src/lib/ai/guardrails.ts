@@ -1,4 +1,5 @@
 import { ClaimAssessment } from '@/types';
+import { redactRepoText } from '../redact';
 
 export const STOPWORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'if', 'then', 'else', 'for', 'of', 'to', 'in', 'on',
@@ -97,7 +98,7 @@ export function containsPromptInjection(text: string): boolean {
  */
 export function sanitizeUntrustedText(raw: string, maxChars = 12000): string {
   if (!raw) return '';
-  let cleaned = raw
+  let cleaned = redactRepoText(raw)
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ' ')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
@@ -290,7 +291,9 @@ export function detectUnsupportedSpecifics(
 
 /** Flags MCQ prompts whose negation makes the single correct answer ambiguous. */
 export function hasAmbiguousNegation(text: string): boolean {
-  const lower = normalizeForComparison(text);
+  // Strip the provenance disclaimer label so its "(not repo-specific)" is not treated as stem negation.
+  const stripped = (text || '').replace(/^\s*conceptual\s*\(\s*not\s+repo-specific\s*\)\s*:\s*/i, '');
+  const lower = normalizeForComparison(stripped);
   const negations = (lower.match(/\b(not|except|least|never|false|incorrect)\b/g) || []).length;
   return negations >= 2 || (/\b(not|except)\b/.test(lower) && /\b(always|never|only|all)\b/.test(lower));
 }

@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { getAuthUser } from '@/lib/auth';
 import { DataRepository } from '@/lib/db';
+import { publicSubmission } from '../public-question';
 import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
 import type { SubmitAnswerResponse } from '@/types';
 
@@ -92,26 +93,28 @@ export async function POST(req: NextRequest) {
         });
         if (result.session_stats.is_session_complete) {
           const summary = await DataRepository.getSessionSummary(user.id, body.session_id);
-          if (summary?.mode === 'mock_interview' && !summary.report) {
+          const shouldReport = summary?.mode === 'mock_interview' || summary?.mode === 'project_technical';
+          if (shouldReport && summary && !summary.report) {
             result.report = await DataRepository.completeSessionReport(user.id, body.session_id);
           } else if (summary?.report) {
             result.report = summary.report;
           }
         }
-        emit({ type: 'result', result });
+        emit({ type: 'result', result: publicSubmission(result) });
       });
     }
 
     const result = await DataRepository.submitAnswer(user.id, payload);
     if (result.session_stats.is_session_complete) {
       const summary = await DataRepository.getSessionSummary(user.id, body.session_id);
-      if (summary?.mode === 'mock_interview' && !summary.report) {
+      const shouldReport = summary?.mode === 'mock_interview' || summary?.mode === 'project_technical';
+      if (shouldReport && summary && !summary.report) {
         result.report = await DataRepository.completeSessionReport(user.id, body.session_id);
       } else if (summary?.report) {
         result.report = summary.report;
       }
     }
-    return NextResponse.json(result);
+    return NextResponse.json(publicSubmission(result));
   } catch (err) {
     console.error('[practice/submit] error:', err);
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to submit answer' }, { status: 500 });

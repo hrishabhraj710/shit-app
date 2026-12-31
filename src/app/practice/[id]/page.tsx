@@ -28,6 +28,7 @@ const MODE_LABELS: Record<InterviewMode, string> = {
   scenario_lab: 'Scenario Lab',
   weakness_hunter: 'Weakness Hunter',
   mock_interview: 'Mock Interview',
+  project_technical: 'Project Technical Interview',
 };
 const STATE_COLORS: Record<string, string> = {
   unseen: 'text-neutral-600 bg-neutral-100 border-neutral-200',
@@ -46,7 +47,7 @@ function formatTime(ms: number) {
 
 function provenanceInfo(q: Question): { label: string; tone: string; detail?: string } {
   if (q.source_type === 'general_knowledge' || q.evidence_status === 'general') {
-    return { label: 'General technical assessment', tone: 'bg-info-soft text-info-ink border-blue-200' };
+    return { label: 'Conceptual (not repo-specific)', tone: 'bg-info-soft text-info-ink border-blue-200' };
   }
   if (q.repo_full_name || (q.evidence_ids && q.evidence_ids.length > 0)) {
     return {
@@ -174,7 +175,8 @@ function PracticeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const projectId = params.id as string;
-  const requestedMode = (searchParams.get('mode') as InterviewMode) || 'adaptive';
+  const modeParam = searchParams.get('mode') as InterviewMode | null;
+  const requestedMode = modeParam && Object.hasOwn(MODE_LABELS, modeParam) ? modeParam : 'adaptive';
 
   const [project, setProject] = useState<Project | null>(null);
   const [session, setSession] = useState<PracticeSession | null>(null);
@@ -257,6 +259,7 @@ function PracticeContent() {
           if (cancelled) return;
           setProject(pData.project);
           setSession(sData.session);
+          setSessionXp(sData.session.xp_earned || 0);
           setQuestions(sData.questions || []);
           const startIndex = Math.min(sData.session?.questions_attempted || 0, Math.max(0, (sData.questions?.length || 1) - 1));
           setCurrentIndex(startIndex);
@@ -458,6 +461,7 @@ function PracticeContent() {
       const data = await sendSubmission(payload);
       setRetryPayload(null);
       setEvaluation(data);
+      setSession(prev => prev ? {...prev, question_limit: data.session_stats.total_questions} : prev);
       setSessionStats({
         correct: data.session_stats.correct_answers,
         total: data.session_stats.questions_attempted,
@@ -465,6 +469,11 @@ function PracticeContent() {
         averageScore: data.session_stats.average_score || 0,
       });
       if (data.report) setReport(data.report);
+      else if (session && data.session_stats.is_session_complete && mode === 'project_technical') {
+        const saved = await fetch(`/api/sessions/${session.id}/report`, { cache: 'no-store' })
+          .then(r => r.ok ? r.json() : null).catch(() => null);
+        if (saved?.report) setReport(saved.report);
+      }
       if (data.gameplay) {
         setAward(data.gameplay);
         setSessionXp((prev) => prev + (data.gameplay?.xp_gained || 0));
@@ -666,9 +675,27 @@ function PracticeContent() {
             {report && (
               <div className="mb-8 space-y-4 text-left">
                 <div className="bg-surface-2 rounded-xl p-5 border border-border">
-                  <h2 className="text-sm font-semibold text-text-primary mb-2">Mock interview report</h2>
-                  <p className="text-sm text-text-secondary mb-2">Readiness: <span className="text-neon-green font-medium">{report.readiness.replaceAll('_',' ')}</span> ({report.overall_score}/100)</p>
+                  <h2 className="text-sm font-semibold text-text-primary mb-2">{mode === 'project_technical' ? 'Project Mastery & Technical Report' : 'Mock interview report'}</h2>
+                  <p className="text-sm text-text-secondary mb-2">Readiness: <span className="text-neon-green font-medium">{report.readiness.replaceAll('_',' ')}</span> ({report.overall_score}/100) · Accuracy {report.accuracy}% · Max difficulty L{report.difficulty_achieved} · XP +{report.xp_earned}</p>
                   <p className="text-sm text-text-secondary">{report.summary}</p>
+                  <p className="mt-2 text-xs text-text-muted">Average response: {formatTime(report.average_response_time_ms)} · Dimension scores are estimates based on graded answers.</p>
+                  {report.dimensions && (
+                    <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                      {Object.entries(report.dimensions).map(([k, v]) => (
+                        <div key={k} className="rounded-lg bg-surface-1 px-2.5 py-1.5 flex items-center justify-between"><span className="text-text-muted">{k.replaceAll('_', ' ')}</span><b className="text-text-primary">{v}</b></div>
+                      ))}
+                    </div>
+                  )}
+                  {report.concept_mastery_changes?.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {report.concept_mastery_changes.map((c, i) => (
+                        <span key={i} className="text-[11px] px-2 py-0.5 rounded-full bg-surface-1 border border-border text-text-secondary">{c.concept}: {c.before && `${c.before} → `}{c.after}</span>
+                      ))}
+                    </div>
+                  )}
+                  {report.recommended_next_challenges?.length > 0 && (
+                    <p className="mt-2 text-xs text-text-muted">Recommended next: {report.recommended_next_challenges.slice(0, 2).join('; ')}</p>
+                  )}
                 </div>
                 <div className="grid sm:grid-cols-2 gap-4">
                   <div className="bg-surface-2 rounded-xl p-4 border border-border"><p className="text-xs text-text-muted mb-2">Strengths</p><ul className="text-sm text-text-secondary space-y-1">{report.strengths.slice(0,4).map((s,i)=><li key={i}>• {s}</li>)}</ul></div>
@@ -678,6 +705,7 @@ function PracticeContent() {
             )}
 
             <div className="flex flex-wrap items-center justify-center gap-3">
+              <Link href="/history" className="text-sm text-neon-green hover:underline">View History</Link>
               <button onClick={() => router.push(`/projects/${projectId}`)} className="px-5 py-2.5 bg-surface-2 border border-border text-text-primary rounded-xl text-sm font-medium hover:bg-surface-3 transition-all flex items-center gap-2">
                 <ArrowLeft className="w-4 h-4" /> Back to Project
               </button>
@@ -709,11 +737,11 @@ function PracticeContent() {
     <div className="min-h-screen bg-background">
       <Navbar />
       <main className="max-w-3xl mx-auto px-6 pt-28 pb-16">
-        <div className="flex items-center justify-between mb-6 animate-fade-in">
+        <div className="flex flex-wrap items-center justify-between mb-6 animate-fade-in">
           <Link href={`/projects/${projectId}`} className="inline-flex items-center gap-2 text-sm text-text-muted hover:text-text-primary transition-colors">
             <ArrowLeft className="w-4 h-4" /> {project?.title || 'Project'}
           </Link>
-          <div className="flex items-center gap-2 text-xs text-text-muted">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
             <span className="px-2 py-1 rounded-md bg-surface-2 border border-border text-text-secondary">{MODE_LABELS[mode]}</span>
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/10 border border-amber-500/20 text-warning-ink" title="Your XP and level">
               <Zap className="w-3 h-3" /> {award?.xp_total ?? 0} XP · Lv {level}
@@ -740,7 +768,7 @@ function PracticeContent() {
         </div>
 
         {q && (
-          <div className="bg-surface-1 border border-border rounded-2xl p-6 sm:p-8 animate-fade-in" key={q.id}>
+          <div className="bg-surface-1 border border-border rounded-2xl p-6 sm:p-8 animate-fade-in [overflow-wrap:anywhere]" key={q.id}>
             <div className="flex items-center gap-2 mb-5 flex-wrap">
               <DifficultyBadge level={q.difficulty} />
               <span className="text-xs px-2 py-0.5 rounded-md bg-neon-green/10 text-neon-green border border-neon-green/20">{q.topic}</span>
@@ -773,6 +801,15 @@ function PracticeContent() {
             </div>
 
             <h2 className="text-lg font-semibold text-text-primary leading-relaxed mb-6">{q.question_text}</h2>
+            {mode === 'project_technical' && q.generation_source === 'deterministic_fallback' && (
+              <p className="mb-3 text-xs text-text-muted">Using a built-in question. Free AI may be unavailable or over quota. Practice Again retries generation after this session.</p>
+            )}
+            {q.repo_commit_sha && q.evidence_excerpt && (evaluation || !showOptions) && (
+              <details className="mb-4 text-xs text-text-secondary" open={!showOptions}>
+                <summary className="cursor-pointer">Source · {q.source_reference}</summary>
+                <pre className="mt-2 whitespace-pre-wrap">{q.evidence_excerpt}</pre>
+              </details>
+            )}
 
             {showOptions && (
               <div className="grid gap-3 sm:grid-cols-2" role="group" aria-label="Answer options">
@@ -881,7 +918,7 @@ function PracticeContent() {
                       <Lightbulb className="w-3.5 h-3.5" /> Hint
                     </button>
                   )}
-                  <button type="button" onClick={handleSkip} disabled={paused || submitting || currentIndex + 1 >= questions.length}
+                  <button type="button" onClick={handleSkip} disabled={mode === 'project_technical' || paused || submitting || currentIndex + 1 >= questions.length}
                     className="px-3 py-2 rounded-xl border border-border bg-surface-2 text-xs text-text-muted hover:text-text-primary hover:bg-surface-3 transition-colors inline-flex items-center gap-1.5 disabled:opacity-40">
                     <SkipForward className="w-3.5 h-3.5" /> Skip
                   </button>

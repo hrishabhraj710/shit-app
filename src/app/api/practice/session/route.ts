@@ -2,13 +2,14 @@
 import { z } from 'zod';
 import { getAuthUser } from '@/lib/auth';
 import { DataRepository } from '@/lib/db';
+import { publicQuestion } from '../public-question';
 import { checkRateLimit, getClientKey, rateLimitResponse } from '@/lib/rate-limit';
 
 export const maxDuration = 60;
 
 const bodySchema = z.object({
   project_id: z.string().min(1),
-  mode: z.enum(['adaptive', 'interview_battle', 'rapid_fire', 'claim_defender', 'scenario_lab', 'weakness_hunter', 'mock_interview']).optional(),
+  mode: z.enum(['adaptive', 'interview_battle', 'rapid_fire', 'claim_defender', 'scenario_lab', 'weakness_hunter', 'mock_interview', 'project_technical']).optional(),
   manual_level: z.number().int().min(1).max(5).nullable().optional(),
   topic: z.string().max(120).nullable().optional(),
   question_limit: z.number().int().min(5).max(15).optional(),
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest) {
               emit({ type: 'stage', stage: 'generating', message: `Prepared ${completed} of ${total} grounded questions…` });
             },
           });
-          emit({ type: 'result', result });
+          emit({ type: 'result', result: {...result, questions: result.questions.map(publicQuestion)} });
         } catch (err: unknown) {
           console.error('[practice/session] error:', err);
           throw err;
@@ -97,7 +98,7 @@ export async function POST(req: NextRequest) {
       options,
       { deadlineMs: Date.now() + 20_000 }
     );
-    return NextResponse.json({ session, questions, resumed });
+    return NextResponse.json({ session, questions:questions.map(publicQuestion), resumed });
   } catch (err) {
     console.error('[practice/session] error:', err);
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to create session' }, { status: 500 });

@@ -9,6 +9,7 @@ import { runPromptInjectionEval } from './runners/prompt-injection';
 import { runLLMJudgeEval } from './runners/llm-judge';
 import { runShit2Eval } from './runners/shit2-adaptive';
 import { runMockAIEval } from './runners/mock-ai';
+import { projectEvidenceMetrics } from './runners/project-evidence';
 import { computeRunStats, checkRegressions, type RunStats, type RegressionCheck } from './stats';
 import type { EvalReport, Metric } from './metrics/common';
 import { getRouterConfig } from '../ai/model-config';
@@ -143,6 +144,7 @@ export async function runEvalSuite(
       cases = cases.concat(s2.cases);
       metrics = metrics.concat(s2.metrics);
     }
+    if (suite === 'full' || suite === 'project_technical') metrics.push(...projectEvidenceMetrics());
     if (mode === 'mock' && ['full', 'mock'].includes(suite)) {
       const mock = await runMockAIEval();
       cases = cases.concat(mock.cases);

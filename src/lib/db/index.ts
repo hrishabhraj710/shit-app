@@ -28,6 +28,8 @@ import {
   AIResumeAnalysisResult,
   GitHubConnection,
   GitHubRepoSnapshot,
+  ConceptProgress,
+  GameplayState,
 } from '@/types';
 import { evaluateTopicPerformance, calculateStreakUpdate } from '@/lib/adaptive-engine/rules';
 import { buildMasteryProfile, summarizeSessions } from '@/lib/adaptive-engine/mastery';
@@ -38,7 +40,8 @@ import {
   recommendNextChallenge,
   XP_PER_LEVEL,
 } from '@/lib/adaptive-engine/gameplay';
-import { getOrBuildConceptMap } from '@/lib/ai/resume-intelligence';
+import { getOrBuildConceptMap, projectFingerprint } from '@/lib/ai/resume-intelligence';
+import { redactRepoText } from '@/lib/github/scanner';
 import { buildQuestionBlueprint, buildRemediationBlueprintItem } from '@/lib/ai/question-blueprint';
 import {
   buildFallbackQuestion,
@@ -397,6 +400,117 @@ function getSessionAttempts(state: WorkspaceState, sessionId: string): AnswerAtt
   return state.attempts.filter((a) => a.session_id === sessionId);
 }
 
+/**
+ * Replays deterministic gameplay progression over the project's chronological attempts so the
+ * persisted report shows real before/after concept mastery states (never one-shot labels).
+ */
+function replaySessionConceptProgress(
+  state: WorkspaceState,
+  project: Project,
+  session: PracticeSession,
+  sessionAttempts: AnswerAttempt[]
+): { before: Record<string, ConceptProgress>; after: Record<string, ConceptProgress>; labels: Record<string, string>; keys: string[] } {
+  const sessionIds = new Set(sessionAttempts.map((a) => a.id));
+  const isThisSession = (a: AnswerAttempt) => sessionIds.has(a.id) || a.session_id === session.id;
+  const projectAttempts = state.attempts
+    .filter((a) => a.user_id === session.user_id && a.project_id === project.id)
+    .map((a, idx) => ({ a, idx }))
+    .sort((x, y) => new Date(x.a.answered_at).getTime() - new Date(y.a.answered_at).getTime() || x.idx - y.idx);
+
+  const labels: Record<string, string> = {};
+  const conceptMap = state.conceptMaps?.[project.id];
+  const keyFor = (a: AnswerAttempt): { key: string; label: string; question?: Question } => {
+    const q = state.questions[a.question_id];
+    const topicLabel = a.topic || q?.topic || project.title;
+    const blueprintConceptId = q ? state.sessions.find(s => s.id === a.session_id)?.blueprint?.items.find((it) => it.order_index === q.order_index)?.concept_id : undefined;
+    const key = q?.concept_id || blueprintConceptId || `topic:${topicLabel.toLowerCase()}`;
+    const nodeLabel = conceptMap?.concepts.find((n) => n.id === key)?.concept;
+    return { key, label: nodeLabel || topicLabel, question: q };
+  };
+
+  const thisSessionKeys: string[] = [];
+  for (const a of sessionAttempts) {
+    const { key, label } = keyFor(a);
+    labels[key] = label;
+    if (!thisSessionKeys.includes(key)) thisSessionKeys.push(key);
+  }
+
+  let game: GameplayState = emptyGameplay(session.started_at || nowIso());
+  let before: Record<string, ConceptProgress> | null = null;
+  let historyCorrect = 0;
+  let historyTotal = 0;
+
+  for (const { a } of projectAttempts) {
+    if (session.completed_at && a.answered_at > session.completed_at) break;
+    if (!before && isThisSession(a)) {
+      before = { ...game.concepts };
+    }
+    const { key, label, question: q } = keyFor(a);
+    if (!labels[key]) labels[key] = label;
+    const score = typeof a.score === 'number' ? a.score : (a.is_correct ? 100 : 0);
+    const evaluation: NonNullable<AnswerAttempt['evaluation']> = a.evaluation || {
+      score,
+      is_correct: a.is_correct || score >= 65,
+      verdict: (a.is_correct || score >= 65) ? 'adequate' : 'incorrect',
+      correct_points: [],
+      incorrect_points: [],
+      missing_concepts: [],
+      ideal_answer: '',
+      concept_to_revise: '',
+      next_recommended_question: '',
+      evaluation_source: 'deterministic_fallback',
+      rubric_version: 'replay',
+      evaluated_at: a.answered_at,
+      dimension_scores: {
+        technical_correctness: score, conceptual_understanding: score, depth: score, practical_applicability: score,
+        quantitative_accuracy: score, reasoning_quality: score, completeness: score, clarity: score,
+      },
+    };
+    const questionForGame: Question = q || {
+      id: a.question_id,
+      user_id: a.user_id,
+      project_id: project.id,
+      session_id: a.session_id,
+      question_text: '',
+      options: [],
+      explanation: '',
+      topic: a.topic,
+      difficulty: a.difficulty_at_attempt || 1,
+      question_type: a.question_type || 'multiple_choice',
+      order_index: 0,
+      created_at: a.answered_at,
+    };
+    game = applyGameplayAnswer(
+      {
+        game,
+        projectId: project.id,
+        conceptId: key,
+        topic: a.topic || q?.topic || topicFallback(a),
+        question: questionForGame,
+        evaluation,
+        difficultyAfter: a.difficulty_after ?? a.difficulty_at_attempt ?? questionForGame.difficulty ?? 1,
+        timeSpentMs: a.response_time_ms ?? a.time_spent_ms,
+        now: a.answered_at,
+      },
+      { historyCorrect, historyTotal }
+    ).game;
+    historyTotal += 1;
+    if (a.is_correct || score >= 65) historyCorrect += 1;
+  }
+
+  if (!before) before = { ...game.concepts };
+  return {
+    before,
+    after: { ...game.concepts },
+    labels,
+    keys: thisSessionKeys.length > 0 ? thisSessionKeys : Object.keys(game.concepts),
+  };
+}
+
+function topicFallback(a: AnswerAttempt): string {
+  return a.topic || 'Project';
+}
+
 function computeProjectStats(state: WorkspaceState, project: Project): Project {
   const attempts = getProjectAttempts(state, project.id);
   const questionsAttempted = attempts.length;
@@ -692,8 +806,11 @@ export class DataRepository {
     if (!project) throw new Error('Project not found');
 
     const existing = [...state.sessions]
-      .filter((s) => s.user_id === userId && s.project_id === projectId && s.status === 'active')
+      .filter((s) => s.user_id === userId && s.project_id === projectId && s.status === 'active' && (s.mode || 'adaptive') === requestedMode)
       .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())[0];
+    const nextBatchNumber = Math.max(0, ...state.sessions
+      .filter((s) => s.user_id === userId && s.project_id === projectId)
+      .map((s) => s.batch_number || 0)) + 1;
     if (existing) {
       const unanswered = findUnansweredQuestions(state, existing.id);
       if (unanswered.length > 0) {
@@ -736,7 +853,7 @@ export class DataRepository {
       project_id: projectId,
       status: 'active',
       mode: requestedMode,
-      batch_number: (existing?.batch_number || 0) + 1,
+      batch_number: nextBatchNumber,
       question_limit: questionLimit,
       time_limit_seconds: config.time_limit_seconds,
       questions_attempted: 0,
@@ -774,7 +891,7 @@ export class DataRepository {
       history,
       recentAttempts,
       seed: `${sessionId}:${item.order_index}:${item.concept_id || item.topic}`,
-      cacheKey: reusedConceptMap ? `q:${conceptMap.fingerprint}:${item.order_index}:${item.difficulty}:${item.response_format}:${item.question_type}:${item.concept_id || item.topic}` : undefined,
+      cacheKey: reusedConceptMap ? `q:${userId}:${projectId}:${project.project_metadata?.github_repo?.commit_sha || ''}:${requestedMode}:${conceptMap.fingerprint}:${item.order_index}:${item.difficulty}:${item.response_format}:${item.question_type}:${item.concept_id || item.topic}` : undefined,
     }));
     const drafts = await generateQuestionBatch(contexts, {
       concurrency: 4,
@@ -844,7 +961,7 @@ static async submitAnswer(
     const question = preState.questions[payload.question_id];
     if (!question || question.user_id !== userId) throw new Error('Question not found');
     const session = preState.sessions.find((s) => s.id === payload.session_id && s.user_id === userId);
-    if (!session) throw new Error('Session not found');
+    if (!session || question.session_id !== session.id || question.project_id !== project.id || session.project_id !== project.id) throw new Error('Session not found');
     const mode = session.mode || 'adaptive';
     const config = getModeConfig(mode);
 
@@ -874,6 +991,7 @@ static async submitAnswer(
       };
     }
 
+    if (session.status !== 'active') throw new Error('Session is no longer active');
     const response = payload.response || (payload.selected_option ? { selected_option: payload.selected_option } : { text: '' });
     const nowMs = Date.now();
     const validatedTimeSpentMs = DataRepository.validateTimeSpentMs({
@@ -1054,6 +1172,7 @@ static async submitAnswer(
         }
       );
       attempt.base_xp = award.base_xp;
+      attempt.difficulty_after = evalResult.new_difficulty;
       attempt.speed_bonus_xp = award.speed_bonus_xp;
       attempt.response_time_ms = award.response_time_ms;
       const prevConceptState = (state.gameplay || emptyGameplay(now)).concepts[conceptKey]?.state;
@@ -1079,7 +1198,7 @@ static async submitAnswer(
 
       // Session completion / follow-up.
       const answered = getSessionAttempts(state, liveSession.id).length;
-      const limit = liveSession.question_limit || 10;
+      let limit = liveSession.question_limit || 10;
       const isBatchComplete = answered >= limit;
       let nextQuestion: Question | null = findUnansweredQuestions(state, liveSession.id)[0] || null;
       let followUp: Question | null = null;
@@ -1093,6 +1212,7 @@ static async submitAnswer(
         liveQuestion.parent_question_id
       );
       const remediationAllowed =
+        (mode !== 'project_technical' || parentIds.size === 0) &&
         config.follow_up_policy !== 'brief' &&
         !isBatchComplete &&
         !isFollowUp &&
@@ -1100,6 +1220,8 @@ static async submitAnswer(
         evaluation.score < 65;
 
       if (remediationAllowed) {
+        // Keep the Expert slot when inserting the single project interview repair.
+        if (mode === 'project_technical') liveSession.question_limit = ++limit;
         const conceptMap = state.conceptMaps?.[liveProject.id] || getOrBuildConceptMap({ project: liveProject, masteries: state.topicMasteries }).map;
         const remediationBlueprint = buildRemediationBlueprintItem({
           map: conceptMap,
@@ -1127,7 +1249,7 @@ static async submitAnswer(
         followUp.follow_up_depth = 1;
         followUp.order_index = answered + 0.5;
         followUp.is_remediation = true;
-        followUp.concept_id = remediationBlueprint.concept_id;
+        if (mode !== 'project_technical') followUp.concept_id = remediationBlueprint.concept_id;
         followUp.blueprint_objective = remediationBlueprint.learning_objective;
         state.questions[followUp.id] = followUp;
         parentIds.add(liveQuestion.id);
@@ -1185,12 +1307,14 @@ static async submitAnswer(
     const session = state.sessions.find((s) => s.id === sessionId && s.user_id === userId);
     if (!session) return null;
     if (session.report) return session.report;
+    if (session.status !== 'completed') return null;
 
     const project = state.projects.find((p) => p.id === session.project_id && p.user_id === userId);
     if (!project) return null;
     const attempts = getSessionAttempts(state, sessionId);
     const questions = getSessionQuestions(state, sessionId);
-    const report = await generateMockInterviewReport({ session, project, attempts, questions });
+    const conceptProgress = replaySessionConceptProgress(state, project, session, attempts);
+    const report = await generateMockInterviewReport({ session, project, attempts, questions, conceptProgress });
 
     await mutateWorkspace(userId, (s) => {
       const live = s.sessions.find((x) => x.id === sessionId && x.user_id === userId);
@@ -1670,13 +1794,22 @@ static async submitAnswer(
     const technologies = Array.from(new Set([...(snap.summary.languages||[]), ...(snap.summary.frameworks||[]), ...(snap.summary.dependencies||[])]));
     const evidenceNotes = (snap.evidence || []).slice(0, 12).map((e) => e.path + ': ' + e.excerpt.slice(0, 180));
     const interviewTopics = Array.from(new Set([...(snap.concepts||[]).map((c)=>c.concept), ...snap.summary.architecture_signals, ...snap.summary.api_signals, ...snap.summary.data_signals, ...snap.summary.auth_signals].filter(Boolean))).slice(0, 16);
+    // Cross-validate only genuine resume-backed claims from other resume projects (never GitHub-derived
+    // implementation notes or bare technology tags against themselves).
+    const isGitHubProject = (p: Project) => p.category === 'GitHub Repository' || Boolean(p.project_metadata?.github_repo);
     const resumeClaims = Array.from(new Set(state.projects
-      .filter((p) => p.user_id === userId)
+      .filter((p) => p.user_id === userId && !isGitHubProject(p))
       .flatMap((p) => [
         ...(p.project_metadata?.explicit_resume_claims || []),
         ...(p.extracted_content?.quantitative_claims || []),
-      ]))).slice(0, 20);
-    const { crossValidateResumeAgainstGitHub } = await import('@/lib/github/cross-validation');
+        ...(p.resume_id ? (p.extracted_content?.implementation_details || []) : []),
+      ])
+      .map((c) => redactRepoText(String(c || '').trim()))
+      .filter((c) => c.length >= 12))).slice(0, 20);
+    const { crossValidateResumeAgainstGitHub, buildClaimVerificationRecords } = await import('@/lib/github/cross-validation');
+    const cross_validation = crossValidateResumeAgainstGitHub(resumeClaims, snap);
+    const claim_verifications = buildClaimVerificationRecords(resumeClaims, snap);
+    const intelligenceProfile = (snap as unknown as { intelligence_profile?: import('@/types').ProjectIntelligenceProfile }).intelligence_profile;
     const githubIntelligence = {
       architecture: [...snap.summary.architecture_signals, ...snap.summary.api_signals, ...snap.summary.data_signals, ...snap.summary.auth_signals].slice(0, 12),
       stack: Array.from(new Set([...snap.summary.languages, ...snap.summary.frameworks, ...snap.summary.dependencies])).slice(0, 16),
@@ -1689,7 +1822,7 @@ static async submitAnswer(
       })),
       challenges: [...snap.summary.risky_claim_signals, ...snap.summary.testing_signals].slice(0, 8),
       tree_truncated: snap.tree_truncated,
-      cross_validation: crossValidateResumeAgainstGitHub(resumeClaims, snap),
+      cross_validation,
     };
     const now = nowIso();
     const project: Project = {
@@ -1726,9 +1859,21 @@ static async submitAnswer(
         document_excerpts: (snap.evidence || []).slice(0, 12).map((e)=>({ file_name: e.path, excerpt: e.excerpt.slice(0, 500) })),
         analysis_source: 'deterministic_fallback',
         github_repo: { full_name: snap.repo.full_name, branch: snap.branch, commit_sha: snap.commit_sha, analyzed_at: snap.analyzed_at, html_url: snap.repo.html_url, private: snap.repo.private },
-        github_evidence: (snap.evidence || []).slice(0, 20).map((e)=>({ id:e.id, path:e.path, start_line:e.start_line, end_line:e.end_line, excerpt:e.excerpt.slice(0, 500), kind:e.kind, commit_sha:e.commit_sha, branch:e.branch })),
+        github_evidence: (snap.evidence || []).slice(0, 120).map((e)=>({
+          id: e.id,
+          path: e.path,
+          start_line: e.start_line,
+          end_line: e.end_line,
+          excerpt: redactRepoText(e.excerpt || '').slice(0, 500),
+          kind: e.kind,
+          commit_sha: e.commit_sha || snap.commit_sha,
+          branch: e.branch || snap.branch,
+          repo_full_name: e.repo_full_name || snap.repo.full_name,
+        })),
         github_snapshot_id: snap.id,
         github_intelligence: githubIntelligence,
+        project_intelligence: intelligenceProfile,
+        claim_verifications,
       } as Project['project_metadata'],
       current_difficulty: 1,
       created_at: now,
@@ -1740,34 +1885,39 @@ static async submitAnswer(
       topic_count: interviewTopics.length,
     };
 
+    const { map: conceptMap } = getOrBuildConceptMap({ project, masteries: [] });
+    const enrichedMap: ConceptMap = {
+      ...conceptMap,
+      fingerprint: projectFingerprint(project),
+      generated_at: now,
+    };
+
     await mutateWorkspace(userId, (st) => {
       st.projects.push(project);
-      const conceptMap = {
-        version: 1 as const,
-        project_id: project.id,
-        fingerprint: 'github:' + snap.repo.full_name + ':' + snap.commit_sha,
-        generated_at: now,
-        concepts: (snap.concepts || []).map((c, i) => ({
-          id: c.id || ('ghc_' + i),
-          concept: c.concept,
-          topic: c.concept,
-          role: c.role,
-          parent_id: null,
-          related_ids: [],
-          prerequisite_ids: [],
-          difficulty: c.role === 'fundamental' ? 1 : c.role === 'advanced' ? 4 : 2,
-          learning_objective: c.why,
-          source: 'project_document' as const,
-          source_excerpt: (snap.evidence.find((e)=>c.evidence_ids.includes(e.id))?.excerpt || '').slice(0, 180),
-          mastery_state: 'unseen' as const,
-          evidence_ids: c.evidence_ids,
-          confidence: c.confidence,
-        })),
-      };
-      st.conceptMaps = { ...(st.conceptMaps || {}), [project.id]: conceptMap as unknown as ConceptMap };
+      st.conceptMaps = { ...(st.conceptMaps || {}), [project.id]: enrichedMap };
       return null;
     });
     return { projectId: project.id };
+  }
+
+  static async saveClaimClarification(userId: string, projectId: string, claimId: string, clarification: string): Promise<import('@/types').ClaimVerificationRecord | null> {
+    const cleaned = String(clarification || '').trim().slice(0, 1000);
+    if (!cleaned) return null;
+    return mutateWorkspace(userId, (state) => {
+      const project = state.projects.find((p) => p.id === projectId && p.user_id === userId);
+      if (!project) return null;
+      const meta: Project['project_metadata'] = project.project_metadata || { raw_bullet_points: [] };
+      const records = (meta.claim_verifications || []).map((r) => ({ ...r }));
+      const rec = records.find((r) => r.id === claimId);
+      if (!rec) return null;
+      // Store user clarification only; NEVER rewrite original claim, status, assessment, or explanation.
+      rec.user_clarification = cleaned;
+      rec.clarified_at = rec.clarified_at || nowIso();
+      meta.claim_verifications = records;
+      project.project_metadata = meta;
+      project.updated_at = nowIso();
+      return { ...rec };
+    });
   }
 
   static async deleteUserData(userId: string): Promise<void> {

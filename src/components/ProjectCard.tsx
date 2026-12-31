@@ -64,16 +64,26 @@ export default function ProjectCard({ project }: { project: Project }) {
           </div>
         </div>
 
-        <div className="mt-4 flex items-center justify-between gap-3">
-          <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary ui-transition hover:text-accent">
-            Details & Claims <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-          <Link
-            href={`/practice/${project.id}`}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 text-xs font-semibold text-white shadow-xs ui-transition hover:bg-accent"
-          >
-            Start Practice <Play className="h-3.5 w-3.5 fill-current" />
-          </Link>
+        <div className="mt-4 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <Link href={`/projects/${project.id}`} className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary ui-transition hover:text-accent">
+              Details & Claims <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+            <Link
+              href={`/practice/${project.id}`}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 text-xs font-semibold text-white shadow-xs ui-transition hover:bg-accent"
+            >
+              Start Practice <Play className="h-3.5 w-3.5 fill-current" />
+            </Link>
+          </div>
+          {githubRepo && (
+            <Link
+              href={`/practice/${project.id}?mode=project_technical`}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-[11px] font-semibold text-accent ui-transition hover:bg-accent-soft"
+            >
+              <GitBranch className="h-3 w-3" /> Project Technical Interview
+            </Link>
+          )}
         </div>
       </div>
     </Card>

@@ -9,7 +9,8 @@ export type InterviewMode =
   | 'claim_defender'
   | 'scenario_lab'
   | 'weakness_hunter'
-  | 'mock_interview';
+  | 'mock_interview'
+  | 'project_technical';
 
 export type QuestionResponseFormat = 'multiple_choice' | 'open_text' | 'numerical';
 
@@ -99,6 +100,61 @@ export interface ClaimAssessment {
   interviewer_risk: 'low' | 'medium' | 'high';
 }
 
+export interface ProjectIntelligenceEvidenceRef {
+  repo: string;
+  branch: string;
+  commit_sha: string;
+  path: string;
+  start_line?: number;
+  end_line?: number;
+  excerpt: string;
+  identifier?: string;
+  why: string;
+}
+
+export interface ProjectIntelligenceFinding {
+  summary: string;
+  confidence: 'verified' | 'inferred' | 'unknown';
+  evidence: ProjectIntelligenceEvidenceRef[];
+}
+
+export interface ProjectIntelligenceProfile {
+  version: 1;
+  repo: { full_name: string; branch: string; commit_sha: string; html_url?: string };
+  analyzed_at: string;
+  purpose: ProjectIntelligenceFinding;
+  users: ProjectIntelligenceFinding;
+  stack: { languages: string[]; frameworks: string[]; dependencies: string[]; build_tools: string[]; findings: ProjectIntelligenceFinding[] };
+  architecture: { frontend: ProjectIntelligenceFinding; backend: ProjectIntelligenceFinding; modules: ProjectIntelligenceFinding[]; overview: ProjectIntelligenceFinding };
+  apis_integrations: { items: ProjectIntelligenceFinding[] };
+  data_flow: { schema: ProjectIntelligenceFinding; entities: ProjectIntelligenceFinding[]; state_management: ProjectIntelligenceFinding };
+  auth_security: { auth: ProjectIntelligenceFinding; sensitive_areas: ProjectIntelligenceFinding[] };
+  core_logic: { algorithms: ProjectIntelligenceFinding[]; workflows: ProjectIntelligenceFinding[] };
+  quality: { testing: ProjectIntelligenceFinding; error_handling: ProjectIntelligenceFinding; edge_cases: ProjectIntelligenceFinding };
+  deployment: { config: ProjectIntelligenceFinding; observability: ProjectIntelligenceFinding };
+  decisions_tradeoffs: ProjectIntelligenceFinding[];
+  limitations_improvements: ProjectIntelligenceFinding[];
+  evidence_index: GitHubEvidence[];
+  tree_truncated?: boolean;
+  files_scanned: number;
+}
+
+export type ClaimVerificationStatus = 'verified' | 'partially_supported' | 'unverified' | 'requires_clarification';
+
+export interface ClaimVerificationRecord {
+  id: string;
+  claim: string;
+  status: ClaimVerificationStatus;
+  assessment: string;
+  supporting_file_paths: string[];
+  evidence: ProjectIntelligenceEvidenceRef[];
+  explanation: string;
+  clarification_prompt: string;
+  user_clarification?: string;
+  clarified_at?: string;
+  original_claim: string;
+}
+
 export interface ProjectMetadata {
   raw_bullet_points?: string[];
   associated_file_names?: string[];
@@ -113,7 +169,7 @@ export interface ProjectMetadata {
   latest_evaluation_concepts?: string[];
   /** Additive GitHub evidence traceability (read-only). */
   github_repo?: { full_name: string; branch: string; commit_sha: string; analyzed_at?: string; html_url?: string; private?: boolean };
-  github_evidence?: Array<{ id?: string; path: string; start_line?: number; end_line?: number; excerpt: string; kind: string; commit_sha?: string; branch?: string }>;
+  github_evidence?: Array<{ id?: string; path: string; start_line?: number; end_line?: number; excerpt: string; kind: string; commit_sha?: string; branch?: string; repo_full_name?: string }>;
   github_snapshot_id?: string;
   /** SH!T 3.0 additive: structured repo intelligence + resume cross-validation. */
   github_intelligence?: {
@@ -130,6 +186,10 @@ export interface ProjectMetadata {
       reason: string;
     }>;
   };
+  /** SH!T 3.1: deep evidence-backed project intelligence profile. */
+  project_intelligence?: ProjectIntelligenceProfile;
+  /** SH!T 3.1: persisted claim verification records with optional user clarifications. */
+  claim_verifications?: ClaimVerificationRecord[];
 }
 
 export interface Project {
@@ -348,6 +408,7 @@ export interface UserResponse {
 }
 
 export interface AnswerAttempt {
+  difficulty_after?: number;
   id: string;
   user_id: string;
   project_id: string;
@@ -580,18 +641,39 @@ export interface MockQuestionSummary {
   question_preview: string;
 }
 
-export interface MockInterviewReport {
+export interface ProjectMasteryReport {
   overall_score: number;
+  interview_score: number;
+  accuracy: number;
+  difficulty_achieved: number;
+  average_response_time_ms: number;
+  xp_earned: number;
   readiness: 'strong_hire' | 'ready' | 'needs_practice' | 'not_ready';
   summary: string;
   competency_scores: Record<string, number>;
+  dimensions: {
+    technical_correctness: number;
+    concept_understanding: number;
+    implementation_reasoning: number;
+    debugging_ability: number;
+    architecture_clarity: number;
+    tradeoff_reasoning: number;
+    communication_clarity: number;
+  };
   strengths: string[];
   gaps: string[];
   action_plan: string[];
+  concept_mastery_changes: Array<{ concept: string; before?: MasteryState; after: MasteryState; score: number }>;
+  concepts_mastered: string[];
+  concepts_improved: string[];
+  recommended_next_challenges: string[];
   question_summaries: MockQuestionSummary[];
   generated_by: 'ai' | 'deterministic_fallback';
   generated_at: string;
+  report_kind?: 'mock_interview' | 'project_technical';
 }
+
+export type MockInterviewReport = ProjectMasteryReport;
 
 export interface PracticeSession {
   id: string;
@@ -769,6 +851,8 @@ export interface GitHubRepoSnapshot {
     risky_claim_signals: string[];
     readme_summary?: string;
   };
+  /** SH!T 3.1 additive deep profile (deterministic, evidence-backed). */
+  intelligence_profile?: ProjectIntelligenceProfile;
 }
 
 export interface GitHubIngestionJob {

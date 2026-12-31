@@ -179,8 +179,8 @@ export default function GitHubProjectIngest() {
       const r = await fetch('/api/github/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshot_id: snapshotId }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Import failed');
-      setNotice('Repository imported as a practice project. Opening dashboard...');
-      router.push('/dashboard');
+      setNotice('Opening Project Intelligence…');
+      router.push(`/projects/${encodeURIComponent(d.projectId)}`);
     } catch (e) { setError(e instanceof Error ? e.message : 'Import failed'); }
     finally { setBusy(null); }
   };
@@ -258,7 +258,7 @@ export default function GitHubProjectIngest() {
                     <p className="truncate text-[10px] text-ink-muted">{r.description || 'No description'}</p>
                   </div>
                   <Button type="button" variant="outline" size="sm" disabled={busy === r.full_name} onClick={() => void ingest(r.full_name)} className="shrink-0">
-                    {busy === r.full_name ? 'Starting…' : 'Analyze'}
+                    {busy === r.full_name ? 'Starting…' : 'Analyze Repository'}
                   </Button>
                 </div>
               ))}
@@ -300,7 +300,7 @@ export default function GitHubProjectIngest() {
                       </p>
                     </div>
                     <Button type="button" size="sm" disabled={busy === s.id} onClick={() => void importSnapshot(s.id)} className="shrink-0">
-                      {busy === s.id ? 'Importing…' : 'Use for practice'}
+                      {busy === s.id ? 'Importing…' : 'Open Project Intelligence'}
                     </Button>
                   </div>
                 </div>
