@@ -36,11 +36,22 @@ function friendlyOAuthError(code: string): string {
   }
 }
 
+type GitHubStatus = 'unknown' | 'signed-out' | 'unconfigured' | 'available' | 'connected';
+
+async function loadGitHubStatus(signal?: AbortSignal) {
+  const res = await fetch('/api/github/status', { cache: 'no-store', signal });
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error('Could not check GitHub status. Please refresh to retry.');
+  const data = await res.json();
+  if (typeof data?.configured !== 'boolean') throw new Error('Invalid GitHub status. Please refresh to retry.');
+  return data;
+}
+
 export default function GitHubProjectIngest() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
-  const [configured, setConfigured] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<GitHubStatus>('unknown');
+  const connected = status === 'connected';
   const [username, setUsername] = useState<string | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
@@ -49,39 +60,46 @@ export default function GitHubProjectIngest() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const refresh = async () => {
+  const load = React.useCallback((signal?: AbortSignal) => {
+    return loadGitHubStatus(signal).then(async data => {
+      if (signal?.aborted) return;
+      setUsername(data?.connection?.username || null);
+      setSnapshots(data?.snapshots || []);
+      setJobs(data?.jobs || []);
+      setRepos([]);
+      if (!data) {
+        setStatus('signed-out');
+        setNotice(null);
+        return;
+      }
+      setStatus(!data.configured ? 'unconfigured' : data.connection?.connected ? 'connected' : 'available');
+      if (!data.configured || !data.connection?.connected) return;
+      const rr = await fetch('/api/github/repos?per_page=50', { cache: 'no-store', signal });
+      const rd = await rr.json().catch(() => ({}));
+      if (signal?.aborted) return;
+      if (rr.ok) setRepos(rd.repos || []);
+      else if (rr.status === 401) {
+        setStatus(rd.error === 'Unauthorized' ? 'signed-out' : 'available');
+        setError(rd.error || 'GitHub connection expired. Please reconnect.');
+      } else setError('Could not load repositories. Please refresh to retry.');
+    }).catch((e: unknown) => {
+      if (signal?.aborted) return;
+      setStatus('unknown');
+      setJobs([]);
+      setError(e instanceof Error ? e.message : 'Failed to load GitHub status');
+    }).finally(() => {
+      if (!signal?.aborted) setLoading(false);
+    });
+  }, []);
+
+  const refresh = React.useCallback(() => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await fetch('/api/github/status', { cache: 'no-store' });
-      if (res.status === 401) { setConnected(false); setConfigured(false); return; }
-      const data = await res.json();
-      setConfigured(Boolean(data.configured));
-      setConnected(Boolean(data.connection?.connected));
-      setUsername(data.connection?.username || null);
-      setSnapshots(data.snapshots || []);
-      setJobs(data.jobs || []);
-      if (data.connection?.connected) {
-        const rr = await fetch('/api/github/repos?per_page=50', { cache: 'no-store' });
-        if (rr.ok) {
-          const rd = await rr.json();
-          setRepos(rd.repos || []);
-        } else {
-          const rd = await rr.json().catch(() => ({}));
-          if (rr.status === 401) { setConnected(false); setError(rd.error || 'GitHub connection expired. Please reconnect.'); }
-        }
-      } else {
-        setRepos([]);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load GitHub status');
-    } finally {
-      setLoading(false);
-    }
-  };
+    return load();
+  }, [load]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     // Surface OAuth callback result params once, then strip them from the address bar.
     let oauthNotice: string | null = null;
     let oauthError: string | null = null;
@@ -99,41 +117,13 @@ export default function GitHubProjectIngest() {
       }
     } catch { /* ignore URL parsing errors */ }
 
-    fetch('/api/github/status', { cache: 'no-store' })
-      .then(async (res) => {
-        if (res.status === 401) return { unauthorized: true as const };
-        const data = await res.json();
-        return { unauthorized: false as const, data };
-      })
-      .then(async (result) => {
-        if (cancelled) return;
-        if (oauthError) setError(oauthError);
-        if (oauthNotice) setNotice(oauthNotice);
-        if (result.unauthorized) { setConnected(false); setConfigured(false); return; }
-        const data = result.data;
-        setConfigured(Boolean(data.configured));
-        setConnected(Boolean(data.connection?.connected));
-        setUsername(data.connection?.username || null);
-        setSnapshots(data.snapshots || []);
-        setJobs(data.jobs || []);
-        if (data.connection?.connected) {
-          const rr = await fetch('/api/github/repos?per_page=50', { cache: 'no-store' });
-          if (cancelled) return;
-          if (rr.ok) {
-            const rd = await rr.json();
-            if (!cancelled) setRepos(rd.repos || []);
-          } else {
-            const rd = await rr.json().catch(() => ({}));
-            if (!cancelled && rr.status === 401) { setConnected(false); setError(rd.error || 'GitHub connection expired. Please reconnect.'); }
-          }
-        } else {
-          setRepos([]);
-        }
-      })
-      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load GitHub status'); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, []);
+    void load(controller.signal).then(() => {
+      if (controller.signal.aborted) return;
+      if (oauthError) setError(oauthError);
+      if (oauthNotice) setNotice(oauthNotice);
+    });
+    return () => controller.abort();
+  }, [load]);
 
   useEffect(() => {
     const active = jobs.find((j) => j.status === 'queued' || j.status === 'running');
@@ -146,7 +136,7 @@ export default function GitHubProjectIngest() {
       if (['completed', 'failed', 'canceled'].includes(d.job.status)) void refresh();
     }, 1500);
     return () => clearInterval(t);
-  }, [jobs]);
+  }, [jobs, refresh]);
 
   const disconnect = async () => {
     setBusy('disconnect'); setError(null);
@@ -193,12 +183,18 @@ export default function GitHubProjectIngest() {
             <span className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
               3. GitHub Repository (Optional)
             </span>
-            <Badge tone={connected ? 'success' : configured ? 'warning' : 'neutral'}>
-              {connected ? `Connected as ${username || 'GitHub'}` : configured ? 'Not connected' : 'Not configured'}
+            <Badge tone={connected ? 'success' : 'neutral'}>
+              {loading ? 'Checking…' : {
+                'signed-out': 'Sign in required',
+                unconfigured: 'Not configured',
+                available: 'Not connected',
+                connected: `Connected as ${username || 'GitHub'}`,
+                unknown: 'Status unavailable',
+              }[status]}
             </Badge>
           </div>
           <p className="mt-1 text-xs text-ink-muted">
-            Connect GitHub, pick a public repository, and extract bounded code evidence. SH!T only sends GET requests to GitHub and never modifies your repos.
+            {status === 'signed-out' ? 'Log in to SH!T, then connect GitHub to analyze a public repository.' : 'Connect GitHub to analyze a public repository. SH!T only reads repository files.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -209,12 +205,12 @@ export default function GitHubProjectIngest() {
             <Button type="button" variant="outline" size="sm" disabled={busy === 'disconnect'} onClick={() => void disconnect()}>
               {busy === 'disconnect' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlink className="h-3.5 w-3.5" />} Disconnect
             </Button>
-          ) : configured ? (
+          ) : status === 'available' || status === 'signed-out' ? (
             <a
-              href={'/api/github/connect?returnTo=' + encodeURIComponent('/#upload')}
+              href={(status === 'signed-out' ? '/login?next=' : '/api/github/connect?returnTo=') + encodeURIComponent('/#upload')}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-ink bg-ink px-3 text-xs font-semibold text-white shadow-sm ui-transition hover:bg-[#232a33]"
             >
-              <Link2 className="h-3.5 w-3.5" /> Connect GitHub
+              <Link2 className="h-3.5 w-3.5" /> {status === 'signed-out' ? 'Log in to connect GitHub' : 'Connect GitHub'}
             </a>
           ) : (
             <Button type="button" size="sm" disabled>
@@ -226,12 +222,12 @@ export default function GitHubProjectIngest() {
 
       {loading && <div className="mt-4"><Skeleton className="h-16 rounded-xl" /></div>}
 
-      {!loading && !configured && (
+      {!loading && status === 'unconfigured' && (
         <Alert tone="warning" className="mt-4" title="GitHub integration is not configured on this deployment">
           Add server-side <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> to enable public repository analysis. Resume practice works without it.
         </Alert>
       )}
-      {!loading && configured && !connected && (
+      {!loading && status === 'available' && (
         <div className="mt-4 rounded-xl border border-border bg-surface-1 p-3 text-xs text-ink-muted">
           Not connected. OAuth requests only <code>read:user</code> (profile read) — <strong>not</strong> <code>repo</code> or <code>public_repo</code> (which would grant repository write access). Classic OAuth with <code>read:user</code> supports <strong>public repositories only</strong>; private repos are not accessed (private read-only requires a GitHub App with Contents: Read). Tokens are AES-256-GCM encrypted on the server and never returned to the browser.
         </div>
