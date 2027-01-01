@@ -271,6 +271,7 @@ export interface Question {
   learning_objective?: string;
   rubric?: QuestionRubric;
   generation_source?: 'ai' | 'deterministic_fallback';
+  generation_model?: string;
   mode?: InterviewMode;
   phase?: MockPhase | null;
   order_index: number;

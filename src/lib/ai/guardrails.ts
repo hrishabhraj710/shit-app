@@ -247,9 +247,63 @@ const PROPER_NOUN_STOP = new Set([
   'I/O', 'CRUD', 'ETag', 'CORS', 'CSRF', 'XSS', 'SSRF', 'SSO', 'OIDC', 'SAML', 'gRPC',
 ]);
 
+/** Normalizes loosely typed document_excerpts (including legacy/eval string entries) without throwing. */
+export function normalizeDocumentExcerpts(
+  raw: unknown
+): Array<{ file_name: string; excerpt: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ file_name: string; excerpt: string }> = [];
+  raw.forEach((entry, index) => {
+    if (typeof entry === 'string') {
+      const excerpt = entry.trim();
+      if (excerpt) out.push({ file_name: `document-${index + 1}.txt`, excerpt });
+      return;
+    }
+    if (!entry || typeof entry !== 'object') return;
+    const obj = entry as Record<string, unknown>;
+    const rawExcerpt = typeof obj.excerpt === 'string' ? obj.excerpt : typeof obj.content === 'string' ? obj.content : '';
+    const excerpt = rawExcerpt.trim();
+    if (!excerpt) return;
+    const rawName = typeof obj.file_name === 'string' ? obj.file_name : typeof obj.name === 'string' ? obj.name : '';
+    out.push({ file_name: rawName.trim() || `document-${index + 1}.txt`, excerpt });
+  });
+  return out;
+}
+
 /** Common capitalized option/sentence vocabulary that is not a named entity or product. */
 const GENERIC_CAPITALIZED_WORDS = new Set([
-  'short', 'long', 'high', 'low', 'only', 'never', 'always', 'none', 'both', 'either', 'neither',
+  'read', 'examine', 'recognize', 'distinguish', 'committed', 'repeatable', 'evaluate', 'determine',
+  'choose', 'select', 'predict', 'analyze', 'analyse', 'explain', 'describe', 'identify', 'compare',
+  'contrast', 'justify', 'propose', 'recommend', 'outline', 'summarize', 'summarise', 'simulate',
+  'check', 'validate', 'test', 'run', 'execute', 'process', 'handle', 'store', 'persist', 'commit',
+  'rollback', 'revert', 'retry', 'pause', 'wait', 'ensure', 'avoid', 'prevent', 'allow', 'require',
+  'pass', 'fail', 'decrease', 'reduce', 'add', 'remove', 'create', 'update', 'delete', 'send',
+  'throw', 'log', 'write', 'query', 'fetch', 'parse', 'reject', 'accept', 'start', 'stop', 'begin',
+  'end', 'continue', 'repeat', 'finish', 'complete', 'trigger', 'invoke', 'call', 'expose', 'isolate',
+  'expect', 'include', 'exclude', 'support', 'provide', 'contain', 'represent', 'reflect', 'maintain',
+  'preserve', 'protect', 'confirm', 'detect', 'report', 'show', 'reveal', 'indicate', 'signal',
+  'control', 'manage', 'limit', 'cap', 'bound', 'normalize', 'sanitize', 'escape', 'encode', 'decode',
+  'serialize', 'deserialize', 'compress', 'cache', 'index', 'lock', 'unlock', 'abort', 'cancel',
+  'resume', 'sync', 'poll', 'schedule', 'queue', 'dispatch', 'route', 'redirect', 'forward', 'proxy',
+  'connect', 'disconnect', 'open', 'close', 'allocate', 'free', 'reserve', 'release', 'acquire',
+  'hold', 'block', 'bypass', 'skip', 'ignore', 'deny', 'forbid', 'permit', 'grant', 'revoke',
+  'authenticate', 'authorize', 'encrypt', 'decrypt', 'hash', 'sign', 'calculate', 'derive', 'estimate',
+  'approximate', 'round', 'count', 'sum', 'average', 'divide', 'subtract', 'scale', 'grow', 'shrink',
+  'double', 'triple', 'halve', 'fall', 'rise', 'remain', 'stay', 'keep', 'leave', 'become', 'turn',
+  'make', 'build', 'construct', 'assemble', 'configure', 'instantiate', 'single', 'multiple', 'atomic',
+  'concurrent', 'sequential', 'parallel', 'optional', 'required', 'present', 'absent', 'wrong',
+  'right', 'secure', 'insecure', 'stale', 'fresh', 'cached', 'uncached', 'empty', 'full', 'partial',
+  'incomplete', 'pending', 'active', 'inactive', 'failed', 'successful', 'previous', 'current',
+  'next', 'first', 'second', 'third', 'last', 'same', 'different', 'new', 'old', 'original', 'updated',
+  'modified', 'unchanged', 'unexpected', 'possible', 'impossible', 'likely', 'unlikely', 'available',
+  'unavailable', 'reachable', 'unreachable', 'idempotent', 'duplicate', 'unique', 'nested', 'outer',
+  'inner', 'primary', 'secondary', 'temporary', 'permanent', 'eventual', 'consistent', 'inconsistent',
+  'pessimistic', 'optimistic', 'imagine', 'suppose', 'trace', 'design', 'review', 'give', 'state',
+  'name', 'identify', 'force', 'verify', 'measure', 'repeat', 'submit', 'generate', 'atomically',
+  'increase', 'return', 'valid', 'missing', 'expired', 'when', 'where', 'one', 'three', 'four',
+  'throws', 'returns', 'creates', 'they', 'an', 'typeerror', 'javascript', 'memoize', 'initialize',
+  'clear', 'before', 'short', 'long', 'high', 'low', 'only', 'never', 'always', 'none', 'both',
+  'either', 'neither',
   'all', 'some', 'most', 'more', 'less', 'better', 'best', 'worse', 'worst', 'fast', 'slow',
   'direct', 'indirect', 'static', 'dynamic', 'simple', 'complex', 'internal', 'external',
   'local', 'remote', 'public', 'private', 'manual', 'automatic', 'sync', 'async', 'batch',
@@ -258,6 +312,31 @@ const GENERIC_CAPITALIZED_WORDS = new Set([
   'without', 'within', 'because', 'instead', 'however', 'therefore', 'since', 'although',
   'multiply', 'divide', 'add', 'subtract', 'calculate', 'compute', 'convert', 'round',
   'expected', 'correct', 'derivation', 'formula', 'hint', 'result', 'total', 'hence',
+  'understand', 'determine', 'differentiate', 'wrap', 'occur', 'occurs', 'depend', 'depends',
+  'rely', 'relies', 'mean', 'means', 'happen', 'happens', 'follow', 'follows', 'describe',
+  'describes', 'ensure', 'ensures', 'prevent', 'prevents', 'require', 'requires', 'allow',
+  'allows', 'include', 'includes', 'exclude', 'excludes', 'contain', 'contains', 'represent',
+  'represents', 'reflect', 'reflects', 'maintain', 'maintains', 'preserve', 'preserves',
+  'protect', 'protects', 'confirm', 'confirms', 'detect', 'detects', 'report', 'reports',
+  'reveal', 'reveals', 'indicate', 'indicates', 'signal', 'signals', 'manage', 'manages',
+  'limit', 'limits', 'normalize', 'normalizes', 'sanitize', 'sanitizes', 'encode', 'encodes',
+  'decode', 'decodes', 'serialize', 'serializes', 'compress', 'compresses', 'index', 'indexes',
+  'lock', 'locks', 'unlock', 'unlocks', 'abort', 'aborts', 'cancel', 'cancels', 'resume',
+  'resumes', 'poll', 'polls', 'schedule', 'schedules', 'queue', 'queues', 'dispatch', 'dispatches',
+  'route', 'routes', 'redirect', 'redirects', 'forward', 'forwards', 'proxy', 'proxies',
+  'connect', 'connects', 'disconnect', 'disconnects', 'allocate', 'allocates', 'reserve',
+  'reserves', 'release', 'releases', 'acquire', 'acquires', 'bypass', 'bypasses', 'skip', 'skips',
+  'ignore', 'ignores', 'deny', 'denies', 'forbid', 'forbids', 'permit', 'permits', 'grant',
+  'grants', 'revoke', 'revokes', 'authenticate', 'authenticates', 'authorize', 'authorizes',
+  'encrypt', 'encrypts', 'decrypt', 'decrypts', 'hash', 'hashes', 'sign', 'signs', 'calculate',
+  'calculates', 'derive', 'derives', 'estimate', 'estimates', 'approximate', 'approximates',
+  'round', 'rounds', 'count', 'counts', 'sum', 'sums', 'average', 'averages', 'divide', 'divides',
+  'subtract', 'subtracts', 'scale', 'scales', 'grow', 'grows', 'shrink', 'shrinks', 'double',
+  'doubles', 'triple', 'triples', 'halve', 'halves', 'fall', 'falls', 'rise', 'rises', 'remain',
+  'remains', 'stay', 'stays', 'keep', 'keeps', 'leave', 'leaves', 'become', 'becomes', 'turn',
+  'turns', 'make', 'makes', 'build', 'builds', 'construct', 'constructs', 'assemble', 'assembles',
+  'configure', 'configures', 'instantiate', 'instantiates', 'poll', 'polling', 'retry', 'retries',
+  'retrying', 'rollback', 'rollbacks', 'commit', 'commits', 'committing', 'persist', 'persists',
 ]);
 
 /**
@@ -281,15 +360,58 @@ export function detectUnsupportedSpecifics(
     }
   }
 
-  const properNouns = text.match(/\b[A-Z][A-Za-z0-9+#._-]{2,}\b/g) || [];
-  for (const noun of new Set(properNouns)) {
+  const nounRegex = /\b[A-Z][A-Za-z0-9+#._-]{2,}\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = nounRegex.exec(text)) !== null) {
+    const noun = match[0];
     const lower = noun.toLowerCase().replace(/[.,;:]+$/, '');
     // All-caps acronyms (e.g. SKUs, CRUD, SLA) are domain vocabulary, not fabricated named entities.
     if (/^[A-Z0-9+#._-]+s?$/.test(noun)) continue;
-    if (PROPER_NOUN_STOP.has(noun) || GENERAL_TECH_TERMS.has(lower) || GENERIC_CAPITALIZED_WORDS.has(lower)) continue;
-    if (!corpusLower.includes(lower)) unsupported.add(noun);
+    if (
+      PROPER_NOUN_STOP.has(noun) ||
+      GENERAL_TECH_TERMS.has(lower) ||
+      STOPWORDS.has(lower) ||
+      isGenericCapitalizedWord(lower)
+    ) continue;
+    if (corpusLower.includes(lower)) continue;
+    // Ordinary sentence/option capitalization (e.g. "Examine the schema...") is not a named entity.
+    // Keep flagging mixed-case names like ZapierFlow or tokens containing digits even at sentence start.
+    const prefix = text.slice(0, match.index).replace(/[\s"'`(\[{\-*•>]+$/g, '');
+    const sentenceInitial = prefix.length === 0 || /[.!?;:\n]$/.test(prefix);
+    const nameLike = /[a-z][A-Z]|\d|[_+.#-]/.test(noun);
+    if (sentenceInitial && !nameLike) continue;
+    unsupported.add(noun);
   }
   return [...unsupported];
+}
+
+/**
+ * Common English verbs/adjectives often capitalized at the start of a question, option
+ * or rubric line. Inflection stripping handles forms like "Committed"/"Repeatable"
+ * without matching invented product names such as "Snowflake" or "ZapierFlow".
+ */
+function isGenericCapitalizedWord(lower: string): boolean {
+  if (GENERIC_CAPITALIZED_WORDS.has(lower)) return true;
+  const candidates = new Set<string>();
+  const add = (value: string) => { if (value.length >= 3) candidates.add(value); };
+  if (lower.endsWith('s') && !lower.endsWith('ss')) add(lower.slice(0, -1));
+  if (lower.endsWith('es')) add(lower.slice(0, -2));
+  if (lower.endsWith('d')) add(lower.slice(0, -1));
+  if (lower.endsWith('ed')) add(lower.slice(0, -2));
+  if (lower.endsWith('ing')) {
+    add(lower.slice(0, -3));
+    add(`${lower.slice(0, -3)}e`);
+  }
+  if (lower.endsWith('ly')) add(lower.slice(0, -2));
+  if (lower.endsWith('able') || lower.endsWith('ible')) add(lower.slice(0, -4));
+  if (lower.endsWith('ment')) add(lower.slice(0, -4));
+  if (lower.endsWith('tion')) add(lower.slice(0, -4));
+  if (lower.endsWith('er')) add(lower.slice(0, -2));
+  for (const candidate of [...candidates]) {
+    const single = candidate.replace(/([a-z])\1$/, '$1');
+    if (GENERIC_CAPITALIZED_WORDS.has(candidate) || GENERIC_CAPITALIZED_WORDS.has(single)) return true;
+  }
+  return false;
 }
 
 /** Flags MCQ prompts whose negation makes the single correct answer ambiguous. */

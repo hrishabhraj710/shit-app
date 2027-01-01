@@ -5,7 +5,7 @@
  */
 import type { ZodType } from 'zod';
 import { cleanJsonOutput as cleanJsonOutputInner, probeModel, runLLMTask, runLLMTaskJson } from './router';
-import { getRouteForTask, hasValidApiKey, isModelAllowed, type LLMTask } from './model-config';
+import { externalAICallsDisabled, getRouteForTask, hasValidApiKey, isModelAllowed, type LLMTask } from './model-config';
 
 export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant';
@@ -35,15 +35,12 @@ export function isOpenRouterConfigured(): boolean {
   return Boolean(key && key.length > 20 && !key.includes('your-openrouter-api-key') && !key.includes('sk-or-placeholder') && !key.includes('placeholder'));
 }
 
-export function externalAICallsDisabled(): boolean {
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return true;
-  return process.env.AI_DISABLE_EXTERNAL_CALLS === 'true' || process.env.AI_FORCE_DETERMINISTIC === 'true';
-}
+export { externalAICallsDisabled };
 
-export function isAIFeatureAvailable(): boolean {
+export function isAIFeatureAvailable(projectGeneration = false): boolean {
   // Zero-cost default: external AI is optional and only used when at least one
   // verified free provider is configured and allowed by policy.
-  if (externalAICallsDisabled()) return false;
+  if (externalAICallsDisabled(projectGeneration)) return false;
   const route = getRouteForTask('generic');
   const candidates = [route.primary, ...route.fallbacks];
   return candidates.some((m) => isModelAllowed(m).allowed && isModelAllowed(m).pricing === 'free' && hasValidApiKey(m.provider));
@@ -77,6 +74,7 @@ export async function callOpenRouter(messages: OpenRouterMessage[], options: Ope
 }
 
 export interface JsonCallParams<T> {
+  onModel?: (model: string) => void;
   messages: OpenRouterMessage[];
   schema: ZodType<T>;
   options?: OpenRouterCallOptions;
@@ -89,13 +87,14 @@ export interface JsonCallParams<T> {
 
 export async function callOpenRouterJson<T>(params: JsonCallParams<T>): Promise<T> {
   const { messages, schema, options = {}, attempts = 2, cacheKey, cacheTtlMs, task, meta } = params;
-  const { data } = await runLLMTaskJson({
+  const { data, meta: result } = await runLLMTaskJson({
     task: task || options.task || 'generic',
     messages,
     schema,
     attempts,
     options: { ...options, cacheKey, cacheTtlMs, meta: meta || options.meta },
   });
+  params.onModel?.(`${result.provider}/${result.model}`);
   return data;
 }
 

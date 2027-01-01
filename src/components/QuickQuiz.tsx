@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import React, { useEffect, useState, useRef } from 'react';
 import type { Command, describe } from '@/lib/quiz/engine';
 import type { Topic } from '@/lib/quiz/bank';
@@ -341,9 +342,12 @@ export default function QuickQuiz() {
       {!quiz && (
         <div className="space-y-3">
           <p className="text-xs text-ink-muted">
-            Private quiz · PDF or TXT up to 1 MB. We save skill matches and answers in your workspace. No AI
+            Quick skill quiz · PDF or TXT up to 1 MB. We save skill matches and answers in your workspace. No AI
             calls. Anonymous samples resume for one hour. Sample records expire within two days.
           </p>
+          <Link href="/dashboard" className="inline-block underline">
+            Practice from GitHub or project files instead
+          </Link>
           <div className="flex flex-wrap justify-center gap-2">
             {info?.previous && (
               <button

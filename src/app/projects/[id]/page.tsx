@@ -1,7 +1,7 @@
 ﻿'use client';
 
 import React, { useState, useEffect, Suspense, useCallback } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, Code, FileText, GitBranch, Play,
   RefreshCw, RotateCcw, ShieldCheck, Target, TrendingUp, MessageSquarePlus,
@@ -48,6 +48,7 @@ const CROSS_LABELS: Record<CrossStatus, string> = {
 };
 
 function ProjectDetailsContent() {
+  const router = useRouter();
   const params = useParams();
   const projectId = params.id as string;
 
@@ -60,6 +61,25 @@ function ProjectDetailsContent() {
   const [clarifyText, setClarifyText] = useState('');
   const [savingClarify, setSavingClarify] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [startingAI, setStartingAI] = useState(false);
+  const [aiError, setAIError] = useState('');
+
+  async function startWithAI() {
+    setStartingAI(true);
+    setAIError('');
+    try {
+      const res = await fetch('/api/practice/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, mode: 'project_technical', project_ai: true }),
+      });
+      if (!res.ok) throw new Error();
+      router.push(`/practice/${encodeURIComponent(projectId)}?mode=project_technical`);
+    } catch {
+      setAIError('Could not start this interview. Check your project files and retry.');
+      setStartingAI(false);
+    }
+  }
 
   const loadProject = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -169,10 +189,15 @@ function ProjectDetailsContent() {
           {project.technologies?.map((t, i) => (
             <Badge key={i} tone="neutral">{t}</Badge>
           ))}
-          {gh && (
-            <LinkButton href={`/practice/${project.id}?mode=project_technical`} variant="outline">
-              <ShieldCheck className="h-4 w-4" /> Start Technical Interview
-            </LinkButton>
+          {(gh || !!project.project_metadata?.document_excerpts?.length) && (
+            <div className="space-y-2">
+              <LinkButton href={`/practice/${project.id}?mode=project_technical`} variant="outline">
+                <ShieldCheck className="h-4 w-4" /> Start Technical Interview
+              </LinkButton>
+              <p className="text-xs text-ink-muted">Optional AI questions share file references and excerpts with free providers (Gemini, Groq or OpenRouter). Only use files you can share. Existing sessions resume unchanged. Built-in exercises fill any gaps.</p>
+              <Button disabled={startingAI} onClick={startWithAI}>{startingAI ? 'Preparing interview…' : 'Start with AI questions'}</Button>
+              {aiError && <p role="alert">{aiError}</p>}
+            </div>
           )}
         </div>
 

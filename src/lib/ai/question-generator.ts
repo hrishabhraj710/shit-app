@@ -30,6 +30,7 @@ import {
   extractNumbers,
   hasAmbiguousNegation,
   isDuplicateQuestion,
+  normalizeDocumentExcerpts,
   normalizeWhitespace,
   seededRandom,
   seededShuffle,
@@ -39,6 +40,7 @@ import {
   truncate,
   wrapUntrustedData,
 } from './guardrails';
+import { evidenceDeck, evaluateCandidate, interviewEvidence, usesFiles } from './project-interview';
 import { distinctChoices } from '../quiz/quality';
 import { redactRepoText } from '../redact';
 
@@ -69,6 +71,7 @@ export interface PreviousAttemptContext {
 }
 
 export interface GenerateQuestionContext {
+  projectAI?: boolean;
   project: Project;
   mode?: InterviewMode;
   modeConfig?: InterviewModeConfig;
@@ -131,7 +134,9 @@ export function getProjectTopics(project: Project): string[] {
 
 export function getProjectCorpus(project: Project): string {
   const ec = project.extracted_content || {};
-  const excerpts = (project.project_metadata?.document_excerpts || []).map((d) => d.excerpt).join('\n');
+  const excerpts = normalizeDocumentExcerpts(project.project_metadata?.document_excerpts)
+    .map((d) => d.excerpt)
+    .join('\n');
   const meta = project.project_metadata as (Project['project_metadata'] & {
     github_repo?: { full_name?: string; branch?: string; commit_sha?: string };
     github_evidence?: Array<{ path?: string; excerpt?: string; kind?: string; repo_full_name?: string }>;
@@ -220,7 +225,7 @@ export function buildProjectBrief(project: Project): string {
           .join(' | ')
     );
   }
-  const excerpts = project.project_metadata?.document_excerpts || [];
+  const excerpts = normalizeDocumentExcerpts(project.project_metadata?.document_excerpts);
   if (excerpts.length && !project.project_metadata?.github_repo) {
     lines.push(
       'Supporting document excerpts (primary evidence): ' +
@@ -986,56 +991,6 @@ const PROJECT_TECH_CONCEPTUAL_OPEN: Array<{ stem: string; points: string[]; conc
   },
 ];
 
-function projectEvidencePool(ctx: GenerateQuestionContext): RepoEvidenceItem[] {
-  const meta = (ctx.project.project_metadata || {}) as Project['project_metadata'] & {
-    github_evidence?: RepoEvidenceItem[];
-  };
-  return (meta.github_evidence || []).filter((e) => e && e.path && e.excerpt && isNonDocEvidence(e));
-}
-
-function extractClauses(cleanEx: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const push = (raw: string) => {
-    const s = normalizeWhitespace(raw).replace(/^["'`]+|["'`]+$/g, '').trim();
-    if (s.length < 16 || s.length > 140) return;
-    if (!/[a-zA-Z]{3,}/.test(s)) return;
-    if (/^(\/\/|\*|\/\*|#)/.test(s)) return;
-    const key = s.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(s);
-  };
-  for (const rawLine of cleanEx.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.length <= 140) push(line);
-    else {
-      for (const part of line.split(/[;{}]/)) push(part);
-    }
-  }
-  return out;
-}
-
-function primaryIdentifier(cleanEx: string, clauses: string[]): string | undefined {
-  const patterns = [
-    /function\s+([A-Za-z_][A-Za-z0-9_]{2,})/,
-    /class\s+([A-Za-z_][A-Za-z0-9_]{2,})/,
-    /const\s+([A-Za-z_][A-Za-z0-9_]{2,})\s*=/,
-    /def\s+([A-Za-z_][A-Za-z0-9_]{2,})/,
-    /export\s+const\s+([A-Za-z_][A-Za-z0-9_]{2,})/,
-    /['"](\/[a-zA-Z0-9/_-]{3,})['"]/,
-  ];
-  for (const rx of patterns) {
-    const m = cleanEx.match(rx);
-    if (m && m[1]) {
-      const ident = m[1];
-      if (clauses.some((c) => c.includes(ident))) return ident;
-    }
-  }
-  return undefined;
-}
-
 function buildGeneralConceptualFallback(ctx: GenerateQuestionContext): QuestionDraft {
   const history = ctx.history || [];
   const seed = ctx.seed || `${ctx.project.id}:${ctx.questionIndex}:conceptual`;
@@ -1140,248 +1095,14 @@ function buildGeneralConceptualFallback(ctx: GenerateQuestionContext): QuestionD
   });
 }
 
-/**
- * Deterministic, evidence-grounded fallback for project_technical sessions.
- * Repo-specific questions are built only from non-README/non-doc evidence excerpts (verbatim clauses),
- * carry the matched item's own commit SHA and line range, and pass full draft validation.
- * When non-doc evidence cannot support a valid non-repeating question, it cleanly downgrades to
- * a clearly labelled conceptual question pool.
- */
-const CODE_CHECKS: Array<[RegExp, string, string, string, string, string, string]> = [
-  [/express\.json\(/, 'Request parsing', 'What does the JSON middleware do for a matching request?', 'parse the body before downstream handlers run', 'verify the identity of the current caller', 'validate required fields against a schema', 'serialize the response from the route handler'],
-  [/\b(?:app|router)\.post\(/, 'Routing', 'Which request would exercise the registered handler?', 'a POST to the matching route path', 'a GET with the same query parameters', 'a PUT to an unrelated resource path', 'a HEAD with a matching content type'],
-  [/\.safeParse\(/, 'Input validation', 'How should a caller distinguish invalid input from a parsed value?', 'check the success flag before using parsed data', 'treat the returned object as a boolean result', 'read the original payload after a truthy result', 'catch a rejected promise for each invalid field'],
-  [/\.int\(\)\.positive\(\)/, 'Boundary testing', 'Which pair of values tests both the lower bound and integer constraint?', 'zero and a positive fraction', 'one and a larger whole number', 'two distinct negative integers', 'an empty array and an object'],
-  [/\.status\(400\)/, 'Error handling', 'When this branch executes, how should a client handle the request?', 'inspect the input and correct it before retrying', 'retry the identical payload after a short delay', 'treat the response as a successful creation', 'refresh credentials and repeat the same body'],
-  [/\.status\(201\)/, 'API contracts', 'What does the success code communicate to a client?', 'the request resulted in resource creation', 'the operation is queued for later execution', 'the cached representation remains current', 'the client should follow a permanent redirect'],
-  [/\b(?:db|prisma)\.\$?transaction\(/i, 'Transactions', 'How should a failed write inside this transaction affect earlier writes in the same transaction if it aborts?', 'roll back all changes in the transaction', 'commit earlier statements in arrival order', 'retry only the last statement outside the transaction', 'expose intermediate results to other clients'],
-  [/requireAuth\(|verifyToken\(/, 'Authorization', 'After verifying identity, what additional check protects a private record?', 'verify permission for the requested resource', 'accept the owner identifier supplied in the body', 'check that the response contains valid JSON', 'log the request before returning the record'],
-  [/\b(?:describe|it|test)\(/, 'Regression testing', 'How would you verify that this test catches the defect it targets?', 'reproduce the failure and rerun after the fix', 'increase the timeout until the suite passes', 'replace assertions with a snapshot of the logs', 'run a successful build without exercising the case'],
-  [/^FROM\s+\S+/m, 'Container deployment', 'Which change would reduce the chance that identical builds use different base images?', 'pin the base image to an immutable digest', 'rebuild against the latest tag on every run', 'increase the build cache retention period', 'move runtime settings to the entry point'],
-  [/["']dependencies["']\s*:/, 'Dependency management', 'Which check helps diagnose a package version mismatch between local and deployed builds?', 'compare resolved versions and lockfile inputs', 'compare the names of the deployment branches', 'rebuild only the static assets on the client', 'increase memory allocated to the build process'],
-  [/\bawait\s+fetch\(/, 'Network failures', 'How should the caller detect an HTTP error response that resolves normally?', 'inspect the response status before using the body', 'rely on promise rejection for each server error', 'check whether the response object is defined', 'assume valid JSON means the request succeeded'],
-];
-
 function buildProjectTechnicalFallback(ctx: GenerateQuestionContext): QuestionDraft {
   const history = ctx.history || [];
-  const pool = projectEvidencePool(ctx);
-  const seed = ctx.seed || `${ctx.project.id}:${ctx.questionIndex}:pt`;
-  const wantOpen = ctx.blueprint?.response_format === 'open_text';
-  const difficulty = Math.max(1, Math.min(5, ctx.targetDifficulty || 1));
-  const parent = ctx.previousAttempt?.question;
-  if (parent?.correct_option && parent.options?.length === 4 && parent.topic) {
-    const principle = parent.options['ABCD'.indexOf(parent.correct_option)];
-    const distractors = seededShuffle(PROJECT_TECH_CONCEPTUAL_MCQS.map(x=>x.topic)
-      .filter(t=>similarity(t,parent.topic)<0.2 && t.length*2.5 >= parent.topic.length && t.length<=parent.topic.length*2.5),seed);
-    if (distractors.length >= 3 && principle && !principle.toLowerCase().includes(parent.topic.toLowerCase())) {
-      const { id: parentId } = parent;
-      const repair: QuestionDraft = {
-        question_text:`${parent.evidence_status==='general' ? CONCEPTUAL_PREFIX : ''}Which topic from the previous question does this answer address: “${principle}”?`,
-        ...shuffleOptions([parent.topic,...distractors.slice(0,3)].map(t=>t.toLowerCase()),'A',seed),
-        topic:parent.topic, difficulty:Math.max(1,Math.min(difficulty,parent.difficulty-1)),
-        question_type:'multiple_choice',response_format:'multiple_choice',
-        explanation:parent.explanation, learning_objective:`Identify the principle behind the previous answer`,
-        rubric:fallbackRubric([principle],[parent.topic],[]),concept_id:parent.concept_id,
-        generation_source:'deterministic_fallback',mode:ctx.mode,phase:ctx.phase,
-        parent_question_id:parentId,follow_up_depth:1,is_remediation:true,
-        source_type:parent.source_type,evidence_status:parent.evidence_status,
-        source_reference:parent.source_reference,evidence_excerpt:parent.evidence_excerpt,
-      };
-      const grounded = enforceEvidenceProvenance(repair,ctx);
-      if (validateQuestionDraft(grounded,ctx,history).ok) return grounded;
-    }
-  }
-
-  if (pool.length > 0) {
-    const entries = pool.map((ev, idx) => {
-      const cleanEx = redactRepoText(ev.excerpt || '').trim().slice(0,360);
-      const clauses = extractClauses(cleanEx);
-      return { ev, cleanEx, clauses, idx, ident: primaryIdentifier(cleanEx, clauses) };
-    }).filter((e) => e.clauses.length > 0);
-
-    // Prioritize topic-relevant files while rotating by seed/index so consecutive questions vary paths.
-    const topicTokens = distinctiveTokens(`${ctx.targetTopic || ''} ${ctx.blueprint?.topic || ''} ${ctx.blueprint?.learning_objective || ''}`);
-    const offset = (ctx.questionIndex + Math.floor(seededRandom(seed + ':off')() * Math.max(1, pool.length))) % Math.max(1, pool.length);
-    entries.sort((a, b) => {
-      const score = (e: typeof a) => {
-        const hay = `${e.ev.path} ${e.cleanEx}`.toLowerCase();
-        return topicTokens.reduce((s, t) => s + (hay.includes(t) ? 1 : 0), 0);
-      };
-      return score(b) - score(a) || ((a.idx - offset + pool.length * 2) % pool.length) - ((b.idx - offset + pool.length * 2) % pool.length);
-    });
-
-    if (parent?.evidence_ids?.length) entries.sort((a,b) =>
-      Number(parent.evidence_ids?.includes(b.ev.id || '')) - Number(parent.evidence_ids?.includes(a.ev.id || '')));
-    if (!wantOpen) {
-      const checks = [...CODE_CHECKS.slice(ctx.questionIndex), ...CODE_CHECKS.slice(0,ctx.questionIndex)];
-      for (const {ev,cleanEx} of entries) {
-        for (const [pattern,topic,prompt,...options] of checks) {
-          const line = cleanEx.split('\n').find(l => pattern.test(l) && !/^\s*(?:\/\/|#|\*)/.test(l));
-          if (!line || line.length > 160 || history.some(h => h.includes(prompt))) continue;
-          const draft = enforceEvidenceProvenance({
-            question_text: `In ${ev.path}, consider \`${line.trim()}\`. ${prompt}`,
-            ...shuffleOptions(options, 'A', `${seed}:${topic}`),
-            topic, difficulty, question_type: 'multiple_choice', response_format: 'multiple_choice',
-            source_type: 'implementation_detail', evidence_status: 'verified', source_reference: ev.path,
-            evidence_excerpt: cleanEx, explanation: `For ${topic.toLowerCase()}, the relevant principle is: ${options[0]}.`,
-            learning_objective: prompt, rubric: fallbackRubric([options[0],line.trim()], [topic], []),
-            generation_source: 'deterministic_fallback', mode: ctx.mode, phase: ctx.phase,
-            parent_question_id: ctx.parentQuestionId, follow_up_depth: ctx.followUpDepth || 0,
-            is_remediation: !!parent, concept_id: `topic:${topic.toLowerCase()}`,
-          },ctx);
-          if (validateQuestionDraft(draft,ctx,history).ok) return draft;
-        }
-      }
-    }
-    const mcqStems = (p: string, ident?: string) => [
-      `Which of these code statements appears in the repository evidence for ${p}?`,
-      `Given the repository evidence from ${p}, which statement is present in that code excerpt?`,
-      `In ${p}, the cited repository evidence includes which of the following statements?`,
-      `Which statement can be found directly in the scanned code evidence of ${p}?`,
-      `Based on the repository evidence for ${p}, which statement is actually present in it?`,
-      `Identify which statement belongs to the repository evidence excerpt from ${p}.`,
-      ...(ident ? [`In ${p}, which statement from the cited evidence contains ${ident} or its surrounding code?`] : []),
-    ];
-
-    const openTemplates = (p: string, c: string, diff: number) => {
-      const clip = truncate(c, 68);
-      return [
-        {
-          stem: `Explain what the cited logic in ${p} does (including "${clip}"), what outputs or state it produces, and how you would test its edge cases.`,
-          type: 'open_ended' as QuestionType,
-        },
-        {
-          stem: `Trace how the code in ${p} executes around "${clip}": what inputs does it depend on, and how would you debug a failure here?`,
-          type: 'debugging' as QuestionType,
-        },
-        {
-          stem: `Evaluate the reliability and security implications of "${clip}" in ${p}: what could go wrong under bad input or load, and what guard would you add?`,
-          type: 'what_if' as QuestionType,
-        },
-        {
-          stem: `Explain a trade-off related to "${clip}" in ${p}: when would this implementation become a bottleneck and what alternative would you consider?`,
-          type: diff >= 4 ? 'compare_defend' as QuestionType : 'architecture' as QuestionType,
-        },
-      ];
-    };
-
-    for (let attempt = 0; attempt < Math.min(16, entries.length * 2); attempt++) {
-      const entry = entries[attempt % entries.length];
-      if (!entry) break;
-      const { ev, cleanEx, clauses, ident } = entry;
-      if (!wantOpen && history.some(h => h.includes(ev.path) && /repository evidence|cited evidence|scanned code/.test(h))) continue;
-      const cleanNorm = normalizeWhitespace(cleanEx).toLowerCase();
-      const correctCandidates = seededShuffle(clauses.filter((c) => !/\b(not|never|except)\b/i.test(c)), `${seed}:corr:${attempt}`);
-
-      for (const correct of correctCandidates.slice(0, 3)) {
-        const correctNorm = normalizeWhitespace(correct).toLowerCase();
-        const correctLen = correct.length;
-        let draftBase: QuestionDraft;
-
-        if (!wantOpen) {
-          const distractorPool: Array<{ text: string; ex: string }> = [];
-          for (const other of entries.slice(0, 16)) {
-            if (other.ev.path === ev.path) continue;
-            for (const d of other.clauses) {
-              const dn = normalizeWhitespace(d).toLowerCase();
-              if (cleanNorm.includes(dn)) continue;
-              if (coverageScore(d, cleanEx) >= 0.4) continue;
-              if (coverageScore(correct, other.cleanEx) >= 0.45) continue;
-              if (similarity(correct, d) >= 0.58) continue;
-              if (d.length < Math.max(14, Math.floor(correctLen * 0.4)) || d.length > Math.min(145, Math.ceil(correctLen * 1.8))) continue;
-              if (distractorPool.some((x) => x.text.toLowerCase() === dn)) continue;
-              distractorPool.push({ text: d, ex: other.cleanEx });
-            }
-          }
-          const orderedD = seededShuffle(distractorPool, `${seed}:distr:${attempt}:${correctNorm.slice(0, 12)}`);
-          const chosenD: string[] = [];
-          for (const cand of orderedD) {
-            if (chosenD.some((prev) => similarity(prev, cand.text) >= 0.58)) continue;
-            chosenD.push(cand.text);
-            if (chosenD.length === 3) break;
-          }
-          if (chosenD.length < 3) continue;
-          const lengths = [correct, ...chosenD].map((s) => s.length);
-          if (Math.max(...lengths) > Math.max(16, Math.min(...lengths) * 2.5)) continue;
-
-          const stems = mcqStems(ev.path, ident);
-          const stem = stems[(ctx.questionIndex + attempt) % stems.length];
-          const shuffled = shuffleOptions([correct, ...chosenD], 'A', `${seed}:opt:${attempt}:${correctNorm.slice(0, 10)}`);
-          draftBase = {
-            question_text: stem,
-            options: shuffled.options,
-            correct_option: shuffled.correct_option,
-            response_format: 'multiple_choice',
-            explanation: `The cited code evidence at ${ev.path} contains "${truncate(correct, 120)}". The other options come from different files in the repository.`,
-            topic: ctx.targetTopic || ev.path.split('/').pop() || 'Repository Code',
-            difficulty,
-            question_type: 'multiple_choice',
-            source_reference: `${ev.path}`,
-            source_type: 'implementation_detail',
-            evidence_status: 'verified',
-            evidence_excerpt: cleanEx.slice(0, 360).trim(),
-            learning_objective: ctx.blueprint?.learning_objective || `Read and verify concrete implementation behavior in ${ev.path}`,
-            rubric: fallbackRubric(
-              [truncate(correct, 140), 'identify the statement present in the cited evidence'],
-              [ev.path, ident || 'repository evidence'].filter(Boolean),
-              []
-            ),
-            generation_source: 'deterministic_fallback',
-            mode: 'project_technical',
-            phase: ctx.phase ?? null,
-            parent_question_id: ctx.parentQuestionId || null,
-            follow_up_depth: ctx.followUpDepth || 0,
-            is_remediation: Boolean(ctx.blueprint?.remediation_for),
-            concept_id: ctx.blueprint?.concept_id,
-            blueprint_objective: ctx.blueprint?.learning_objective,
-          };
-        } else {
-          const templates = openTemplates(ev.path, correct, difficulty);
-          const tpl = templates[(attempt + (ctx.questionIndex || 0)) % templates.length];
-          const blueprintType = ctx.blueprint && ctx.blueprint.question_type !== 'multiple_choice' ? ctx.blueprint.question_type : tpl.type;
-          draftBase = {
-            question_text: tpl.stem,
-            options: [],
-            correct_option: undefined,
-            response_format: 'open_text',
-            explanation: `Explain the mechanism in ${ev.path}: "${truncate(correct, 140)}", its failure modes, and how to verify it.`,
-            topic: ctx.targetTopic || ev.path.split('/').pop() || 'Repository Logic',
-            difficulty,
-            question_type: blueprintType,
-            source_reference: `${ev.path}`,
-            source_type: 'implementation_detail',
-            evidence_status: 'verified',
-            evidence_excerpt: cleanEx.slice(0, 360).trim(),
-            learning_objective: ctx.blueprint?.learning_objective || `Explain and reason about repository behavior in ${ev.path}`,
-            rubric: fallbackRubric(
-              [
-                truncate(correct, 140),
-                'identify the inputs state or dependencies involved in the cited code',
-                'propose a concrete verification debugging or trade-off analysis step',
-              ],
-              [ident || 'code logic', 'trade-off reasoning'].filter(Boolean),
-              []
-            ),
-            generation_source: 'deterministic_fallback',
-            mode: 'project_technical',
-            phase: ctx.phase ?? null,
-            parent_question_id: ctx.parentQuestionId || null,
-            follow_up_depth: ctx.followUpDepth || 0,
-            is_remediation: Boolean(ctx.blueprint?.remediation_for),
-            concept_id: ctx.blueprint?.concept_id,
-            blueprint_objective: ctx.blueprint?.learning_objective,
-          };
-        }
-
-        const enforced = enforceEvidenceProvenance(draftBase, ctx);
-        if (isDuplicateQuestion(enforced.question_text, history)) continue;
-        const validated = validateQuestionDraft(enforced, ctx, history);
-        if (validated.ok && validated.question) return validated.question;
-      }
-    }
-  }
-
-  return buildGeneralConceptualFallback(ctx);
+  const pool = evidenceDeck(ctx.project,ctx.seed || ctx.project.id,ctx.mode);
+  const item = pool.find(q=>q.response_format===(ctx.blueprint?.response_format || 'multiple_choice') &&
+    !history.some(h=>h.includes(q.learning_objective || q.question_text)) &&
+    validateQuestionDraft(q,ctx,history).ok);
+  // Session assembly independently excludes conceptual drafts for file-backed practice.
+  return item || buildGeneralConceptualFallback(ctx);
 }
 
 /**
@@ -1801,14 +1522,22 @@ function findMatchingRepoEvidence(draft: QuestionDraft, candidates: RepoEvidence
 
 /**
  * SH!T 3.1: Attach commit-pinned evidence provenance to project_technical question drafts.
- * - Non-project_technical modes are left completely untouched.
+ * - Includes adaptive practice with attached project evidence.
  * - Only non-README/non-doc source/config/test evidence can back a repo-specific "verified" question.
  * - Matching uses verbatim excerpt, cited path + overlap, or distinctive identifier/token overlap (never evidence[0] fallback).
  * - Uses the matched evidence item's own commit_sha (never a different commit or HEAD when item SHA is pinned).
  * - Insufficient or explicitly general questions become idempotent "Conceptual (not repo-specific): ..." drafts.
  */
 export function enforceEvidenceProvenance(draft: QuestionDraft, ctx: GenerateQuestionContext): QuestionDraft {
-  if (ctx.mode !== 'project_technical') return draft;
+  if (!usesFiles(ctx.project,ctx.mode)) return draft;
+  const docExcerpts = normalizeDocumentExcerpts(ctx.project.project_metadata?.document_excerpts);
+  if (!ctx.project.project_metadata?.github_repo && docExcerpts.length) {
+    const quote = draft.evidence_excerpt?.trim();
+    const doc = docExcerpts.find(d=>quote && quote.length>=12 &&
+      redactRepoText(d.excerpt||'').includes(quote) && draft.question_text.includes(d.file_name));
+    if(doc) return {...draft,source_reference:doc.file_name,source_type:'project_document',evidence_status:'verified'};
+    return draft;
+  }
 
   const meta = (ctx.project.project_metadata || {}) as Project['project_metadata'] & {
     github_repo?: { full_name?: string; branch?: string; commit_sha?: string };
@@ -1833,7 +1562,8 @@ export function enforceEvidenceProvenance(draft: QuestionDraft, ctx: GenerateQue
   const sourceReference = `${fullName ? `${fullName}${sha ? `@${sha}` : ''}:` : ''}${best.path}${linePart}`;
 
   const cleanEx = redactRepoText(best.excerpt || '').trim();
-  const evidenceExcerpt = cleanEx.slice(0, 360).trim();
+  const exact = redactRepoText(draft.evidence_excerpt || '').trim();
+  const evidenceExcerpt = exact && cleanEx.includes(exact) ? exact.slice(0,360) : cleanEx.slice(0,360).trim();
   const evidenceIds = best.id ? [best.id] : [];
 
   const expectedPoints = (draft.rubric?.expected_points || []).filter(Boolean).slice(0, 6);
@@ -1901,14 +1631,16 @@ function buildLLMSystemPrompt(ctx: GenerateQuestionContext, requiredType: Questi
     ? `This is FOLLOW-UP #${Math.max(1, ctx.followUpDepth || 1)} reacting directly to the candidate's previous answer. Start or frame the question using the specific missing concept(s): "${missingConcepts}". Explicitly reference the candidate's answer, and ask a targeted easier question to repair that gap without repeating the previous question.`
     : 'This is a fresh question for the current target topic.';
 
-  const isRepoTech = ctx.mode === 'project_technical';
-  const sourceRule = isRepoTech
+  const isRepoTech = usesFiles(ctx.project,ctx.mode) && !!ctx.project.project_metadata?.github_evidence?.length;
+  const sourceRule = usesFiles(ctx.project,ctx.mode) && !isRepoTech ? "Cite the exact uploaded project filename in the question and quote a supporting passage verbatim. Test an application of the documented behavior." : isRepoTech
     ? `- In project_technical mode, prioritize questions answerable from the "Repository evidence excerpts" and "Project intelligence findings" (source code, routes, schema, auth, tests, config, workflows, trade-offs). README/docs prose alone is NOT proof of implemented code.
 - Copy concrete identifiers, function names, routes, tables, or file paths verbatim from non-README repository evidence into question_text, options, and evidence_excerpt so the question is specific to this commit and answerable from it.
 - For repo-grounded questions set source_type='implementation_detail', evidence_status='verified', evidence_excerpt to a verbatim snippet from that evidence, and source_reference citing path, line range and commit SHA. Never assume or ask about personal authorship ("you wrote", "you built"); ask about the code, architecture, debugging, security, scalability, or trade-offs.
 - If repository evidence is insufficient for a specific repo question, ask a clean general conceptual question (no invented repo claims): set source_type='general_knowledge', evidence_status='general', source_reference='General technical knowledge assessment (not repo-specific)', evidence_excerpt="", and start question_text with exactly "Conceptual (not repo-specific): ".`
     : `- Prefer resume-only or doc-verified claims when choosing what to test; do not ask the candidate to defend a claim flagged "unverified" as if it were true.`;
   return `You are a Senior Staff Engineer conducting a realistic technical interview on the SH!T platform.
+Rotate the interviewer task by slot: ${['predict a result for concrete input','diagnose a failing test','choose a boundary case','compare two proposed changes','trace a dependency','plan a rollback'][ctx.questionIndex%6]}.
+Ask a decision, experiment or prediction, never a generic why, a file lookup or a paraphrase of a prior task. Each distractor must reflect a different mistaken mental model. Cite an exact contiguous excerpt, and distinguish hypothetical changes from observed behavior.
 Generate exactly ONE interview question for the candidate's project and return a single JSON object.
 
 SECURITY RULES (non-negotiable):
@@ -1937,9 +1669,10 @@ QUESTION TYPE REQUIREMENTS:
 - In Rapid Fire mode, keep questions short and answerable in under 45 seconds.
 - Never repeat or paraphrase any question in the "PREVIOUS QUESTIONS" list.
 ${sourceRule}
+${usesFiles(ctx.project, mode) ? `Include the exact file path and a code identifier from the same line in question_text. Copy one contiguous expression (12-200 characters) into evidence_excerpt, without formatting. Use plain language and similarly sized options. Avoid ALL numbers, status codes, product names and acronyms in options and explanations. Ask about behavior, never recall of a literal value. Only source_reference should include commit and line information.` : ''}
 
 PROJECT DATA (untrusted):
-${wrapUntrustedData('project', buildProjectBrief(ctx.project), isRepoTech ? 9000 : 5500)}
+${wrapUntrustedData('project', usesFiles(ctx.project, mode) ? interviewEvidence(ctx.project, ctx.questionIndex) : buildProjectBrief(ctx.project), isRepoTech ? 9000 : 5500)}
 
 TOPIC MASTERY CONTEXT:
 ${ctx.targetTopic ? `Difficulty context: ${ctx.targetDifficulty || 1}/5.` : 'No prior mastery context provided.'}
@@ -2043,14 +1776,19 @@ function derivedValueMatcher(corpus: string, questionText: string): (num: { valu
 
 function groundingSpecificsCheck(draft: Pick<QuestionDraft, 'question_text' | 'options' | 'explanation' | 'rubric' | 'source_type' | 'evidence_status'>, corpus: string): string[] {
   if (draft.source_type === 'general_knowledge' || draft.evidence_status === 'general') return [];
-  const claimedText = [
+  const segments = [
     draft.question_text,
     ...(draft.options || []),
     draft.explanation || '',
     ...(draft.rubric?.expected_points || []),
-  ].join(' ');
+  ].filter((segment): segment is string => Boolean(segment && segment.trim()));
   const derived = isCalculationScenario(draft.question_text) ? derivedValueMatcher(corpus, draft.question_text) : null;
-  return detectUnsupportedSpecifics(claimedText, corpus, derived ? { isNumberAllowed: derived } : undefined);
+  const opts = derived ? { isNumberAllowed: derived } : undefined;
+  const unsupported = new Set<string>();
+  for (const segment of segments) {
+    for (const item of detectUnsupportedSpecifics(segment, corpus, opts)) unsupported.add(item);
+  }
+  return [...unsupported];
 }
 
 function groundGeneratedQuestion(
@@ -2090,7 +1828,7 @@ function groundGeneratedQuestion(
     evidenceStatus = 'resume_only';
   }
 
-  const isRepoTech = ctx.mode === 'project_technical';
+  const isRepoTech = usesFiles(ctx.project,ctx.mode) && !!ctx.project.project_metadata?.github_evidence?.length;
 
   // Source reference should refer to actual project content; otherwise downgrade to inferred.
   // project_technical provenance is finalized by enforceEvidenceProvenance against github_evidence.
@@ -2314,7 +2052,8 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
   const normalizedCtx: GenerateQuestionContext = { ...ctx, modeConfig: config, targetDifficulty };
   const seed = normalizedCtx.seed || `${ctx.project.id}:${ctx.questionIndex}:${ctx.targetTopic || ''}`;
 
-  if (!isAIFeatureAvailable()) {
+  const projectAI = Boolean(ctx.projectAI && usesFiles(ctx.project, mode) && !ctx.previousAttempt);
+  if (!isAIFeatureAvailable(projectAI)) {
     // Zero-cost/no-free-model mode: degrade gracefully with deterministic grounded questions.
     return buildDedupFallbackQuestion(normalizedCtx, seed);
   }
@@ -2335,16 +2074,20 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
       const attemptDeadlineCap = Date.now() + (attempt === 0 ? 15000 : 10000);
       const attemptDeadline = Math.min(ctx.deadlineMs ?? Number.POSITIVE_INFINITY, attemptDeadlineCap);
       const callDeadlineMs = Number.isFinite(attemptDeadline) ? attemptDeadline : undefined;
-      const systemPrompt = buildLLMSystemPrompt(normalizedCtx, type, format);
+      const systemPrompt = buildLLMSystemPrompt(projectAI
+        ? {...normalizedCtx, targetTopic: null, history: [], recentAttempts: []}
+        : normalizedCtx, type, format);
       const userPrompt =
         attempt === 0
           ? `Generate question ${ctx.questionIndex + 1} of ${ctx.totalQuestions} now. Return JSON only.`
           : 'Your previous question was rejected. Generate a different, valid question that does not repeat prior questions. Return JSON only.';
 
       const task = selectGenerationTask(format, type, normalizedCtx);
+      let model: string | undefined;
       const draft = await callOpenRouterJson({
         task,
-        meta: { projectId: ctx.project.id, endpoint: 'question-generator' },
+        onModel: value => { model = value; },
+        meta: { projectId: ctx.project.id, endpoint: projectAI ? 'project-interview' : 'question-generator' },
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
@@ -2392,7 +2135,8 @@ export async function generateQuestion(ctx: GenerateQuestionContext): Promise<Qu
 
       const grounded = groundGeneratedQuestion(candidate, normalizedCtx, history, seed);
       if (grounded.ok && grounded.question) {
-        return enforceEvidenceProvenance(grounded.question, normalizedCtx);
+        const question = enforceEvidenceProvenance(grounded.question, normalizedCtx);
+        return question.generation_source === 'ai' ? {...question, generation_model: model} : question;
       }
       lastReason = grounded.reason || 'validation failed';
     } catch (err: unknown) {
@@ -2462,7 +2206,32 @@ export async function generateQuestionBatch(
   const drafts: QuestionDraft[] = new Array(contexts.length);
   const history = [...(contexts[0]?.history || [])];
 
+  const fileMode = contexts.length>0 && usesFiles(contexts[0].project,contexts[0].mode);
+  const deck = fileMode ? evidenceDeck(contexts[0].project, contexts[0].seed || '',contexts[0].mode) : [];
+  const accepted: QuestionDraft[] = [];
   const finalizeSlot = (index: number, initialDraft: QuestionDraft) => {
+    if (fileMode) {
+      const ctx = contexts[index];
+      const format = ctx.blueprint?.response_format || 'multiple_choice';
+      const rank = (q:QuestionDraft) => Math.abs(q.difficulty-(ctx.targetDifficulty||1))*10
+        + Number(q.source_reference===accepted.at(-1)?.source_reference)
+        + Number(!q.question_text.toLowerCase().includes((ctx.targetTopic||'').toLowerCase()));
+      const seen = (q:QuestionDraft) => history.some(h=>h===q.question_text ||
+        Boolean(q.learning_objective && h.includes(q.learning_objective)));
+      const candidates = deck.filter(q=>q.response_format===format || format==='multiple_choice')
+        .sort((a,b)=>Number(a.response_format!==format)-Number(b.response_format!==format)
+          || rank(a)+Number(seen(a))*5-rank(b)-Number(seen(b))*5);
+      if(initialDraft?.generation_source==='ai' && !seen(initialDraft)) candidates.unshift(initialDraft);
+      const prior = accepted.map(q=>q.question_text);
+      const pick = candidates.find(q=>evaluateCandidate(q,ctx.project,accepted)==='pass'
+        && validateQuestionDraft(q,{...ctx,blueprint:undefined,history:[]},prior).ok);
+      if(pick) {
+        drafts[index]={...pick,phase:ctx.phase};
+        history.push(pick.question_text);
+        accepted.push(drafts[index]);
+      }
+      return;
+    }
     let draft = initialDraft;
     let validated = validateQuestionDraft(draft, contexts[index], history);
     for (let retry = 1; retry <= 5 && !validated.ok; retry++) {
@@ -2503,10 +2272,18 @@ export async function generateQuestionBatch(
     Boolean(options.signal?.aborted) ||
     (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs);
 
-  for (let start = 0; start < contexts.length; start += concurrency) {
+  if(fileMode && !isAIFeatureAvailable(contexts[0].projectAI)){
+    contexts.forEach((_,i)=>finalizeSlot(i,deck[0]));
+    options.onProgress?.(accepted.length,contexts.length);
+    return accepted;
+  }
+  // Never wait for a full chain of slow external generations when grounded local
+  // exercises are available. A single bounded wave can contribute novel tasks.
+  const budgeted = fileMode && deck.length ? Math.min(concurrency,contexts.length) : contexts.length;
+  for (let start = 0; start < budgeted; start += concurrency) {
     if (outOfTime()) {
       // Cancelled or budget exhausted: fill remaining slots instantly with deduplicated, validated grounded fallbacks.
-      for (let i = start; i < contexts.length; i++) {
+      for (let i = start; i < budgeted; i++) {
         finalizeSlot(i, buildDedupFallbackQuestion({ ...contexts[i], history: [...history] }, contexts[i].seed || `fallback:${i}`));
       }
       options.onProgress?.(drafts.filter(Boolean).length, contexts.length);
@@ -2519,7 +2296,7 @@ export async function generateQuestionBatch(
         history: [...history],
         abortSignal: options.signal,
         deadlineMs: options.deadlineMs !== undefined
-          ? Math.min(ctx.deadlineMs ?? Number.POSITIVE_INFINITY, options.deadlineMs)
+          ? Math.min(ctx.deadlineMs ?? Number.POSITIVE_INFINITY, options.deadlineMs, fileMode && deck.length ? Date.now()+9000 : Infinity)
           : ctx.deadlineMs,
       }))
     );
@@ -2532,7 +2309,8 @@ export async function generateQuestionBatch(
     });
     options.onProgress?.(drafts.filter(Boolean).length, contexts.length);
   }
-  return drafts;
+  for(let i=budgeted;i<contexts.length;i++) finalizeSlot(i,deck[0]);
+  return drafts.filter(Boolean);
 }
 
 

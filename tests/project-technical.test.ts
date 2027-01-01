@@ -93,7 +93,11 @@ it('grades a complete, varied interview and reloads the same user-scoped report'
   expect(await db.completeSessionReport(uid,session.id)).toBeNull();
   const history:string[]=[];
   let xp=0;
-  for (const q of questions) {
+  let current=questions[0];
+  for (let i=0;i<questions.length;i++) {
+    const q=current;
+    expect(q.repo_commit_sha).toEqual(sha);
+    expect(q.question_text).not.toMatch(/which statement|repository evidence/i);
     expect(publicQuestion(q).correct_option).toBeUndefined();
     expect(validateQuestionDraft(q,{project,mode,questionIndex:history.length,totalQuestions:10},history).ok).toBe(true);
     history.push(q.question_text);
@@ -101,6 +105,10 @@ it('grades a complete, varied interview and reloads the same user-scoped report'
       response:q.correct_option ? {selected_option:q.correct_option} : {text:q.rubric!.expected_points.join('. ')},time_spent_ms:1000});
     if (q.correct_option) expect(result.is_correct).toBe(true);
     xp += result.gameplay!.xp_gained;
+    if(i<questions.length-1){
+      expect(result.next_question).toBeTruthy();
+      current=result.next_question!;
+    }
   }
   const report = await db.completeSessionReport(uid,session.id);
   expect(report).toMatchObject({report_kind:mode,xp_earned:xp,difficulty_achieved:5});
@@ -111,14 +119,26 @@ it('grades a complete, varied interview and reloads the same user-scoped report'
   expect(await db.completeSessionReport(uid,session.id)).toEqual(report);
 }, 15000);
 
-it('retains the advanced slot and limits automatic remediation after mistakes', async () => {
+it('breaks down two misses, tests transfer and resumes in the committed order', async () => {
   const {session, questions} = await db.getOrCreatePracticeSession(uid,project.id,{mode});
   const miss = (q:typeof questions[number]) => db.submitAnswer(uid,{session_id:session.id,project_id:project.id,question_id:q.id,
     response:{selected_option:q.correct_option==='A'?'B':'A'}});
   const first = await miss(questions[0]);
   expect(first.follow_up?.parent_question_id).toBe(questions[0].id);
   expect(first.session_stats.total_questions).toBe(11);
-  expect((await miss(first.follow_up!)).follow_up).toBeNull();
-  expect((await miss(questions[1])).follow_up).toBeNull();
-  expect((await db.getOrCreatePracticeSession(uid,project.id,{mode})).resumed).toBe(true);
+  const guided=first.follow_up!;
+  expect(guided.source_reference).toBe(questions[0].source_reference);
+  expect(guided.difficulty).toBeLessThanOrEqual(questions[0].difficulty);
+  const step=(await miss(guided)).follow_up!;
+  expect(step.follow_up_depth).toBe(2);
+  expect(step.difficulty).toBe(1);
+  const transfer=(await db.submitAnswer(uid,{session_id:session.id,project_id:project.id,
+    question_id:step.id,response:{selected_option:step.correct_option}})).next_question!;
+  expect(transfer.difficulty).toBe(2);
+  expect(transfer.is_remediation).toBe(false);
+  expect(new Set([questions[0],guided,step,transfer].map(q=>q.question_text)).size).toBe(4);
+  const resumed=await db.getOrCreatePracticeSession(uid,project.id,{mode});
+  expect(resumed.resumed).toBe(true);
+  expect(resumed.questions[3].id).toBe(transfer.id);
+  expect(resumed.questions.some(q=>q.difficulty===5)).toBe(true);
 },15000);

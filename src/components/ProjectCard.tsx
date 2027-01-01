@@ -76,7 +76,7 @@ export default function ProjectCard({ project }: { project: Project }) {
               Start Practice <Play className="h-3.5 w-3.5 fill-current" />
             </Link>
           </div>
-          {githubRepo && (
+          {(githubRepo || !!project.project_metadata?.document_excerpts?.length) && (
             <Link
               href={`/practice/${project.id}?mode=project_technical`}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-[11px] font-semibold text-accent ui-transition hover:bg-accent-soft"

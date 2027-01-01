@@ -7,6 +7,7 @@
  */
 import type { ConceptMap, ConceptNode, ConceptRole, GameplayState, MasteryState, Project, SourceType, TopicMastery } from '@/types';
 import { getProjectCorpus, getProjectTopics } from './question-generator';
+import { normalizeDocumentExcerpts } from './guardrails';
 
 export interface ResumeIntelligence {
   project_id: string;
@@ -74,7 +75,7 @@ export function deriveResumeIntelligence(project: Project): ResumeIntelligence {
     responsibilities: unique([...(ec.problem_statement ? [ec.problem_statement] : []), ...(ec.objective ? [ec.objective] : [])], 240),
     achievements: unique([...(ec.results || []), ...claims]),
     decisions: unique([...(meta.raw_bullet_points || []), ...(meta.explicit_resume_claims || [])], 240),
-    source_excerpts: unique((meta.document_excerpts || []).map((d) => d.excerpt), 240),
+    source_excerpts: unique(normalizeDocumentExcerpts(meta.document_excerpts).map((d) => d.excerpt), 240),
   };
 }
 

@@ -214,8 +214,12 @@ export function freeOnlyMode(): boolean {
   return env('AI_FREE_ONLY') !== 'false';
 }
 
-export function externalAICallsDisabled(): boolean {
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return true;
+export function externalAICallsDisabled(projectGeneration = false): boolean {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    return !projectGeneration || env('AI_PROJECT_GENERATION') !== 'true' ||
+      env('AI_FREE_ONLY') !== 'true' || env('AI_ALLOW_PAID_MODELS') !== 'false' ||
+      env('AI_DISABLE_EXTERNAL_CALLS') !== 'false' || env('AI_FORCE_DETERMINISTIC') !== 'false';
+  }
   return env('AI_DISABLE_EXTERNAL_CALLS') === 'true' || env('AI_FORCE_DETERMINISTIC') === 'true';
 }
 

@@ -9,7 +9,7 @@ import { runPromptInjectionEval } from './runners/prompt-injection';
 import { runLLMJudgeEval } from './runners/llm-judge';
 import { runShit2Eval } from './runners/shit2-adaptive';
 import { runMockAIEval } from './runners/mock-ai';
-import { projectEvidenceMetrics } from './runners/project-evidence';
+import { liveProjectProbe, projectEvidenceMetrics } from './runners/project-evidence';
 import { computeRunStats, checkRegressions, type RunStats, type RegressionCheck } from './stats';
 import type { EvalReport, Metric } from './metrics/common';
 import { getRouterConfig } from '../ai/model-config';
@@ -104,12 +104,24 @@ export async function runEvalSuite(
   const repeats = Math.max(1, Math.min(10, options.repeats ?? Number(process.env.EVAL_REPEATS || 1)));
   const scoreSamples: number[] = [];
   const metricSamples: Record<string, number[]> = {};
+  let liveFailed = false;
   let finalReport: EvalReport | null = null;
   let promptInjectionStatus = 'deterministic_policy';
 
   for (let run = 0; run < repeats; run++) {
     let cases: EvalReport['cases'] = [];
     let metrics: Metric[] = [];
+    const judgeSelected = ['llm_judge', 'full'].includes(suite);
+    let judgeResult: Awaited<ReturnType<typeof runLLMJudgeEval>> | null = null;
+    let liveProbe: Metric | null = null;
+    // Live gating evidence must be collected before the large-volume suites consume
+    // free-tier quotas. The remaining suites still run live-first with graceful fallback.
+    if (mode === 'live' && judgeSelected) {
+      judgeResult = await runLLMJudgeEval(ds.cases);
+    }
+    if (mode === 'live' && (suite === 'full' || suite === 'project_technical') && freeAvailable) {
+      liveProbe = await liveProjectProbe();
+    }
     const questionLimit = suite === 'regression' ? 12 : suite === 'question_generation' ? 25 : 15;
     const answerCases = suite === 'regression' ? ds.cases.slice(0, 15) : suite === 'answer_grading' ? ds.cases : ds.cases.slice(0, 25);
 
@@ -174,14 +186,32 @@ export async function runEvalSuite(
       }
     }
 
-    let judgeResult: Awaited<ReturnType<typeof runLLMJudgeEval>> | null = null;
-    if (['llm_judge', 'full'].includes(suite)) {
-      judgeResult = await runLLMJudgeEval(ds.cases);
+    if (judgeSelected) {
+      if (!judgeResult) judgeResult = await runLLMJudgeEval(ds.cases);
       metrics = metrics.concat(judgeResult.metrics);
+      cases = cases.concat(judgeResult.cases);
       if (judgeResult.status === 'unavailable') {
         summary.warnings.push(`llm_judge: not measured (${judgeResult.reason || 'provider unavailable'}); never marked as passing`);
         if (suite === 'llm_judge') summary.passed = false;
       }
+    }
+
+    if (mode === 'live') {
+      const block = (message: string) => {
+        summary.passed = false;
+        summary.criticalFailures.push(message);
+      };
+      if (!freeAvailable) block('Live provider unavailable. Offline answers cannot verify live AI.');
+      if (suite === 'full' || suite === 'project_technical') {
+        const probe = liveProbe ?? (freeAvailable ? await liveProjectProbe() : null);
+        if (probe) metrics.push(probe);
+        if (!probe?.passed) block('No accepted AI-generated project question.');
+      }
+      if (judgeResult && (judgeResult.status !== 'measured' || judgeResult.metrics.some(m => m.passed !== true))) {
+        block('Live judge unavailable, incomplete or below quality threshold.');
+      }
+      if (!summary.passed) liveFailed = true;
+      if (liveFailed) summary.passed = false;
     }
 
     const report: EvalReport = {

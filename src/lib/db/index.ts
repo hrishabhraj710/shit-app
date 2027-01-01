@@ -50,6 +50,7 @@ import {
   getProjectTopics,
   resolvePhase,
 } from '@/lib/ai/question-generator';
+import { coaching, evaluateCandidate, usesFiles } from '@/lib/ai/project-interview';
 import { evaluateResponse } from '@/lib/ai/evaluator';
 import { generateMockInterviewReport } from '@/lib/ai/report';
 import { getModeConfig } from '@/lib/interview/modes';
@@ -755,7 +756,7 @@ export class DataRepository {
     static async getOrCreatePracticeSession(
     userId: string,
     projectId: string,
-    options: { mode?: InterviewMode; manualLevel?: number | null; topic?: string | null; questionLimit?: number } = {},
+    options: { mode?: InterviewMode; manualLevel?: number | null; topic?: string | null; questionLimit?: number; projectAI?: boolean } = {},
     hooks?: { signal?: AbortSignal; deadlineMs?: number; onProgress?: (completed: number, total: number) => void }
   ): Promise<{ session: PracticeSession; questions: Question[]; resumed: boolean }> {
     const requestedMode = options.mode || 'adaptive';
@@ -840,6 +841,7 @@ export class DataRepository {
     const history = Object.values(state.questions).filter((q) => q.project_id === projectId).map((q) => q.question_text);
     const recentAttempts = state.attempts.filter((a) => a.project_id === projectId).slice(-8);
     const contexts = blueprint.items.map((item, i) => ({
+      projectAI: options.projectAI,
       project,
       mode: requestedMode,
       questionIndex: i,
@@ -868,6 +870,8 @@ export class DataRepository {
       orderIndex: i + 1,
     }));
 
+    if (!questions.length) throw new Error('No usable project evidence. Add a project file or refresh the repository scan.');
+    session.question_limit = questions.length;
     session.current_question_id = questions[0]?.id || null;
 
     // 4) Persist.
@@ -1008,6 +1012,8 @@ static async submitAnswer(
         };
       }
 
+      if (usesFiles(liveProject,mode) && (liveSession.status!=='active'||liveSession.current_question_id!==liveQuestion.id))
+        throw new Error('This interview has moved on. Resume the current question.');
       const attempt: AnswerAttempt = {
         id: id('att'),
         user_id: userId,
@@ -1163,12 +1169,39 @@ static async submitAnswer(
       // Session completion / follow-up.
       const answered = getSessionAttempts(state, liveSession.id).length;
       let limit = liveSession.question_limit || 10;
-      const isBatchComplete = answered >= limit;
+      let isBatchComplete = answered >= limit;
       let nextQuestion: Question | null = findUnansweredQuestions(state, liveSession.id)[0] || null;
       let followUp: Question | null = null;
 
-      // Follow-up control: at most ONE targeted remediation per original question,
-      // never a chain, and always an easier MCQ on the same underlying concept.
+      // File-backed sessions commit selection only after grading. Persist the
+      // same order that resume, retry and the browser will see.
+      const fileMode = usesFiles(liveProject,mode);
+      if(fileMode){
+        const queue=findUnansweredQuestions(state,liveSession.id);
+        const all=getSessionQuestions(state,liveSession.id);
+        const solved=evaluation.is_correct;
+        const desired=Math.max(1,Math.min(5,liveQuestion.difficulty+(solved?1:-1)));
+        const extra=coaching(liveQuestion,solved,response.selected_option,liveQuestion.id);
+        if(extra && all.filter(q=>q.parent_question_id).length<6 &&
+            evaluateCandidate(extra,liveProject,all)==='pass'){
+          const child=draftToQuestion(extra,{id:id('q'),userId,projectId:liveProject.id,
+            sessionId:liveSession.id,orderIndex:answered+1});
+          state.questions[child.id]=child;
+          queue.unshift(child);
+          liveSession.question_limit=++limit;
+          isBatchComplete=false;
+          if(!solved) followUp=child;
+        } else if(!liveSession.manual_level){
+          const rank=(q:Question)=>Math.abs(q.difficulty-desired)*10+Number(q.difficulty>desired)*12+
+            Number(q.source_reference!==liveQuestion.source_reference);
+          const best=[...queue].sort((a,b)=>rank(a)-rank(b))[0];
+          if(best)queue.unshift(...queue.splice(queue.indexOf(best),1));
+        }
+        queue.forEach((q,i)=>{q.order_index=answered+i+1;});
+        nextQuestion=queue[0]||null;
+        if(nextQuestion) evaluation.next_recommended_question=nextQuestion.learning_objective||nextQuestion.topic;
+      }
+      // Retain the original policy for other interview modes.
       const parentIds = new Set(liveSession.follow_up_parent_ids || []);
       const isFollowUp = Boolean(
         liveQuestion.is_remediation ||
@@ -1176,7 +1209,7 @@ static async submitAnswer(
         liveQuestion.parent_question_id
       );
       const remediationAllowed =
-        (mode !== 'project_technical' || parentIds.size === 0) &&
+        !fileMode &&
         config.follow_up_policy !== 'brief' &&
         !isBatchComplete &&
         !isFollowUp &&
@@ -1184,8 +1217,7 @@ static async submitAnswer(
         evaluation.score < 65;
 
       if (remediationAllowed) {
-        // Keep the Expert slot when inserting the single project interview repair.
-        if (mode === 'project_technical') liveSession.question_limit = ++limit;
+
         const conceptMap = state.conceptMaps?.[liveProject.id] || getOrBuildConceptMap({ project: liveProject, masteries: state.topicMasteries }).map;
         const remediationBlueprint = buildRemediationBlueprintItem({
           map: conceptMap,

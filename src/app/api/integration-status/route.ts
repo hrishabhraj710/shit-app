@@ -4,7 +4,7 @@
  */
 
 import { NextResponse } from 'next/server';
-import { probeOpenRouterConnection, getConfiguredModel, isOpenRouterConfigured } from '@/lib/ai/openrouter';
+import { probeOpenRouterConnection, getConfiguredModel, isOpenRouterConfigured, isAIFeatureAvailable } from '@/lib/ai/openrouter';
 import { getRouterConfig, isModelAllowed } from '@/lib/ai/model-config';
 import { summarizeAIRequestLogs } from '@/lib/ai/observability';
 import { isFirebaseConfigured } from '@/lib/firebase/client';
@@ -152,6 +152,7 @@ export async function GET() {
         },
       },
       fallbackMode: {
+        projectGenerationConfigured: isAIFeatureAvailable(true),
         active: !openrouterResult.connected || !firebaseResult.connected || !durableStore,
         aiInference: openrouterResult.connected ? 'live_llm_free_tier' : 'deterministic_fallback',
         database: durableStore ? 'vercel_blob_workspace_store' : 'local_workspace_store',

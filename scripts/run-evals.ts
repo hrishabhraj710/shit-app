@@ -34,7 +34,7 @@ async function main() {
     };
     results[mode] = summary;
     console.log(JSON.stringify({ mode, ...summary }, null, 2));
-    if (mode !== 'live' && !report.summary.passed) gatePassed = false;
+    if (!report.summary.passed) gatePassed = false;
   }
 
   if (modes.length > 1) {

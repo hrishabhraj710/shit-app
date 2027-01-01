@@ -90,6 +90,10 @@ export async function runQuestionGenerationEval(cases: GoldenCase[], limit = 20)
         mode: 'adaptive'
       });
       followUpTotal++;
+      for (const [index, q] of [q1, q2, followUp].entries()) {
+        caseMetrics.push({name: index === 2 ? 'accepted_ai_follow_up' : `accepted_ai_question_${index+1}`,
+          value: q.generation_source === 'ai' && q.generation_model ? 1 : 0, unit: 'bool', details: q.generation_model});
+      }
       const refsPrev = normalize(followUp.question_text).includes('cache') || normalize(followUp.question_text).includes('invalidation') || jaccard(followUp.question_text, 'cache invalidation previous answer') > 0.02;
       if (refsPrev) followUpRef++; else notes.push('Follow-up did not clearly reference prior answer gap');
       caseMetrics.push({ name: 'follow_up_relevance_proxy', value: refsPrev ? 1 : 0, unit: 'bool' });

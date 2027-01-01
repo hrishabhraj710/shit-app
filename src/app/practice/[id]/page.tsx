@@ -232,6 +232,8 @@ function PracticeContent() {
 
   const currentQuestion = questions[currentIndex];
   const mode = (session?.mode || requestedMode) as InterviewMode;
+  const fileInterview = mode === 'project_technical' || (mode === 'adaptive' &&
+    Boolean(project?.project_metadata?.github_repo || project?.project_metadata?.document_excerpts?.length));
   const isTimed = (session?.time_limit_seconds || 0) > 0;
   const timeLimitMs = (session?.time_limit_seconds || 0) * 1000;
   const remainingMs = isTimed ? Math.max(0, timeLimitMs - elapsedMs) : null;
@@ -484,11 +486,10 @@ function PracticeContent() {
       if (data.concepts_improved?.length) setConceptsImproved((prev) => Array.from(new Set([...prev, ...data.concepts_improved!])));
       if (data.concepts_mastered?.length) setConceptsMastered((prev) => Array.from(new Set([...prev, ...data.concepts_mastered!])));
       if (data.recommended_next_challenge) setNextChallenge(data.recommended_next_challenge);
-      // Insert one remediation question right after its parent; never chains.
+      // The server can promote a queued question or insert a new guided step.
       if (data.next_question) {
         setQuestions((prev) => {
-          if (prev.some((q) => q.id === data.next_question!.id)) return prev;
-          const next = [...prev];
+          const next = prev.filter(q => q.id !== data.next_question!.id);
           next.splice(currentIndex + 1, 0, data.next_question!);
           return next;
         });
@@ -802,8 +803,9 @@ function PracticeContent() {
 
             <h2 className="text-lg font-semibold text-text-primary leading-relaxed mb-6">{q.question_text}</h2>
             {mode === 'project_technical' && q.generation_source === 'deterministic_fallback' && (
-              <p className="mb-3 text-xs text-text-muted">Using a built-in question. Free AI may be unavailable or over quota. Practice Again retries generation after this session.</p>
+              <p className="mb-3 text-xs text-text-muted">{q.is_remediation ? 'Guided practice' : 'Built-in project exercise'} · {q.source_reference}</p>
             )}
+            {q.generation_source === 'ai' && q.generation_model && <p className="mb-3 text-xs text-text-muted">AI · {q.generation_model}</p>}
             {q.repo_commit_sha && q.evidence_excerpt && (evaluation || !showOptions) && (
               <details className="mb-4 text-xs text-text-secondary" open={!showOptions}>
                 <summary className="cursor-pointer">Source · {q.source_reference}</summary>
@@ -918,7 +920,7 @@ function PracticeContent() {
                       <Lightbulb className="w-3.5 h-3.5" /> Hint
                     </button>
                   )}
-                  <button type="button" onClick={handleSkip} disabled={mode === 'project_technical' || paused || submitting || currentIndex + 1 >= questions.length}
+                  <button type="button" onClick={handleSkip} disabled={fileInterview || paused || submitting || currentIndex + 1 >= questions.length}
                     className="px-3 py-2 rounded-xl border border-border bg-surface-2 text-xs text-text-muted hover:text-text-primary hover:bg-surface-3 transition-colors inline-flex items-center gap-1.5 disabled:opacity-40">
                     <SkipForward className="w-3.5 h-3.5" /> Skip
                   </button>

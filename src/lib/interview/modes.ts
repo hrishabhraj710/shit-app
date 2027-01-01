@@ -300,13 +300,13 @@ export const INTERVIEW_MODES: Record<InterviewMode, InterviewModeConfig> = {
     name: 'Project Technical Interview',
     tagline: 'Deep repo-grounded technical interview with evidence',
     description:
-      'A realistic project interview grounded in actual repository evidence. Tests project purpose, architecture, code decisions, debugging, security, scalability, trade-offs and ownership boundaries. Every repo-specific question is tied to evidence or explicitly labelled conceptual.',
+      'A realistic project interview grounded in actual repository evidence. Tests project purpose, architecture, code decisions, debugging, security, scalability, trade-offs and ownership boundaries. Questions use the selected repository or attached project files.',
     question_count: 10,
     time_limit_seconds: null,
     timer_enabled: false,
     concise_feedback: false,
     follow_up_policy: 'progressive',
-    max_follow_up_depth: 1,
+    max_follow_up_depth: 2,
     starts_at_level: 'adaptive',
     question_types: [
       'multiple_choice',

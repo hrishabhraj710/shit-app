@@ -4,7 +4,7 @@ import {
   getRouteForTask, hasValidApiKey, isModelAllowed, parseModelRef,
   type LLMTask, type ModelRef, type ProviderName,
 } from './model-config';
-import { externalAICallsDisabled } from './openrouter';
+import { externalAICallsDisabled } from './model-config';
 import { getAdapter, ProviderHttpError, ProviderRateLimitError, ProviderTimeoutError, MalformedJsonError } from './providers';
 import {
   isCircuitOpen, recordProviderFailure, recordProviderSuccess,
@@ -115,7 +115,7 @@ export function cleanJsonOutput(text: string): string {
 }
 
 export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions = {}): Promise<LLMResult> {
-  if (externalAICallsDisabled()) {
+  if (externalAICallsDisabled(options.meta?.endpoint === 'project-interview' && options.task?.startsWith('question_generation'))) {
     throw new Error('External AI calls are disabled (AI_DISABLE_EXTERNAL_CALLS/AI_FORCE_DETERMINISTIC).');
   }
   const task = options.task || 'generic';
@@ -135,6 +135,8 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
   let fallbackUsed = false;
   let retried = false;
   let lastCategory: FailureCategory = 'network';
+  let lastErrorProvider: ModelRef['provider'] = primary.provider;
+  let lastErrorModel = primary.model;
   let circuitBlocked = false;
   let totalBackoffMs = 0;
 
@@ -158,12 +160,16 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
       if (!availability.ok) {
         errors.push(availability.reason || 'Provider unavailable');
         lastCategory = isModelAllowed(ref).allowed ? 'auth' : 'policy_blocked';
+        lastErrorProvider = ref.provider;
+        lastErrorModel = ref.model;
         continue;
       }
       if (isCircuitOpen(ref.provider, ref.model)) {
         circuitBlocked = true;
         lastCategory = 'circuit_open';
         errors.push(`Circuit open for ${ref.provider}/${ref.model}`);
+        lastErrorProvider = ref.provider;
+        lastErrorModel = ref.model;
         continue;
       }
 
@@ -237,6 +243,8 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
           const e = err instanceof Error ? err : new Error(String(err));
           errors.push(e.message);
           lastCategory = classifyError(e);
+          lastErrorProvider = ref.provider;
+          lastErrorModel = ref.model;
           const retryAfterMs = e instanceof ProviderRateLimitError ? e.retryAfterMs : undefined;
           recordProviderFailure(ref.provider, ref.model, lastCategory, { isFallback: i > 0, retryAfterMs });
 
@@ -258,7 +266,7 @@ export async function runLLMTask(messages: LLMMessage[], options: LLMCallOptions
     const primaryPricing = isModelAllowed(primary).pricing;
     const blockedPaid = candidates.some((c) => isModelAllowed(c).pricing !== 'free');
     await safeRecord({
-      requestId, task, provider: primary.provider, model: primary.model,
+      requestId, task, provider: lastErrorProvider, model: lastErrorModel,
       endpoint: options.meta?.endpoint, projectId: options.meta?.projectId, sessionId: options.meta?.sessionId,
       startedAt: new Date(started).toISOString(), latencyMs, success: false, attempts,
       fallbackUsed, retried, validationPassed: false,

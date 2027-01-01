@@ -9,6 +9,7 @@ export const maxDuration = 60;
 
 const bodySchema = z.object({
   project_id: z.string().min(1),
+  project_ai: z.boolean().optional(),
   mode: z.enum(['adaptive', 'interview_battle', 'rapid_fire', 'claim_defender', 'scenario_lab', 'weakness_hunter', 'mock_interview', 'project_technical']).optional(),
   manual_level: z.number().int().min(1).max(5).nullable().optional(),
   topic: z.string().max(120).nullable().optional(),
@@ -36,7 +37,7 @@ function sessionNdjsonStream(handler: (emit: (event: Record<string, unknown>) =>
       try {
         await handler(emit);
       } catch (err: unknown) {
-        emit({ type: 'error', error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to create session' });
+        emit({ type: 'error', error: err instanceof Error && (!process.env.VERCEL || err.message.startsWith('No usable project evidence.')) ? err.message : 'Failed to create session' });
       } finally {
         clearInterval(heartbeat);
         try { controller.close(); } catch { /* already closed */ }
@@ -64,6 +65,7 @@ export async function POST(req: NextRequest) {
 
     const body = parsed.data;
     const options = {
+      projectAI: body.project_ai === true,
       mode: body.mode,
       manualLevel: body.manual_level ?? null,
       topic: body.topic ?? null,
@@ -103,6 +105,6 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ session, questions:questions.map(publicQuestion), resumed });
   } catch (err) {
-    return NextResponse.json({ error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to create session' }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error && (!process.env.VERCEL || err.message.startsWith('No usable project evidence.')) ? err.message : 'Failed to create session' }, { status: 500 });
   }
 }

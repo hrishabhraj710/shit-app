@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { getRouterConfig, isModelAllowed } from '../src/lib/ai/model-config';
+import { externalAICallsDisabled, getRouterConfig, isModelAllowed } from '../src/lib/ai/model-config';
 import { runLLMTask } from '../src/lib/ai/router';
 import type { ModelRef } from '../src/lib/ai/model-config';
 
@@ -8,6 +8,20 @@ beforeEach(() => { process.env = { ...saved }; delete process.env.OPENROUTER_API
 afterEach(() => { process.env = { ...saved }; });
 
 describe('zero-cost policy', () => {
+  it('requires explicit project opt-in and safe production flags', () => {
+    Object.assign(process.env, { VERCEL:'1', AI_DISABLE_EXTERNAL_CALLS:'false', AI_FORCE_DETERMINISTIC:'false' });
+    delete process.env.AI_PROJECT_GENERATION;
+    expect(externalAICallsDisabled(true)).toBe(true);
+    process.env.AI_PROJECT_GENERATION = 'true';
+    expect(externalAICallsDisabled()).toBe(true);
+    expect(externalAICallsDisabled(true)).toBe(false);
+    for (const key of ['AI_DISABLE_EXTERNAL_CALLS','AI_FORCE_DETERMINISTIC','AI_ALLOW_PAID_MODELS','AI_FREE_ONLY']) {
+      const old = process.env[key];
+      delete process.env[key];
+      expect(externalAICallsDisabled(true)).toBe(true);
+      process.env[key] = old;
+    }
+  });
   it('defaults to free-only', () => {
     const cfg = getRouterConfig();
     expect(cfg.freeOnly).toBe(true);
