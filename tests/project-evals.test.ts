@@ -8,12 +8,12 @@ it('passes the grounding, relevance, choice, intent and source mutation evals', 
   expect(projectEvidenceMetrics().filter((m) => !m.passed)).toEqual([]);
 });
 
-it('uses the actual attachment and produces a short quiz without generic filler', async () => {
+it.each(['orders.ts','Payments0.txt'])('uses the actual attachment %s and produces a short quiz without generic filler', async (file_name) => {
   vi.stubEnv('AI_DISABLE_EXTERNAL_CALLS', 'true');
   try {
     const project = syntheticProject('payments');
     const excerpt = 'const result = OrderSchema.safeParse(request.body);';
-    project.project_metadata = { document_excerpts: [{ file_name: 'orders.ts', excerpt }] };
+    project.project_metadata = { document_excerpts: [{ file_name, excerpt }] };
     const batch = await generateQuestionBatch(
       Array.from({ length: 10 }, (_, questionIndex) => ({
         project,
@@ -26,11 +26,11 @@ it('uses the actual attachment and produces a short quiz without generic filler'
     expect(batch.length).toBeGreaterThan(0);
     expect(batch.length).toBeLessThan(10);
     expect(
-      batch.every((q) => q.source_reference === 'orders.ts' && excerpt.includes(q.evidence_excerpt!)),
+      batch.every((q) => q.source_reference === file_name && excerpt.includes(q.evidence_excerpt!)),
     ).toBe(true);
     expect(new Set(batch.map((q) => q.learning_objective)).size).toBe(batch.length);
     project.project_metadata = {
-      document_excerpts: [{ file_name: 'orders.ts', excerpt: 'const result = 0;' }],
+      document_excerpts: [{ file_name, excerpt: 'const result = 0;' }],
     };
     expect(evaluateCandidate(batch[0], project, [])).toBe('source');
   } finally {

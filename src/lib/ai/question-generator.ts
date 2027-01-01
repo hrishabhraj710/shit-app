@@ -135,7 +135,7 @@ export function getProjectTopics(project: Project): string[] {
 export function getProjectCorpus(project: Project): string {
   const ec = project.extracted_content || {};
   const excerpts = normalizeDocumentExcerpts(project.project_metadata?.document_excerpts)
-    .map((d) => d.excerpt)
+    .flatMap((d) => [d.file_name, d.excerpt])
     .join('\n');
   const meta = project.project_metadata as (Project['project_metadata'] & {
     github_repo?: { full_name?: string; branch?: string; commit_sha?: string };
