@@ -21,6 +21,7 @@ export const LEGACY_COOKIES = [
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 function getSessionSecret(): string {
+  if (process.env.VERCEL && !process.env.AUTH_SECRET) throw new Error('Authentication unavailable');
   return (
     process.env.AUTH_SECRET ||
     process.env.OPENROUTER_API_KEY ||

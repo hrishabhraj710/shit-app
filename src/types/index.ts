@@ -891,6 +891,8 @@ export interface UploadJob {
 }
 
 export interface WorkspaceState {
+  usage?: { firstDay:string; lastDay:string; returned:boolean; failures:number; deleted?:boolean };
+  quickQuiz?: import('../lib/quiz/engine').RecordBook;
   version: 2;
   profile: Profile;
   resumes: Resume[];

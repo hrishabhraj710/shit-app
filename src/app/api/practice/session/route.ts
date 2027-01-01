@@ -36,7 +36,7 @@ function sessionNdjsonStream(handler: (emit: (event: Record<string, unknown>) =>
       try {
         await handler(emit);
       } catch (err: unknown) {
-        emit({ type: 'error', error: err instanceof Error ? err.message : 'Failed to create session' });
+        emit({ type: 'error', error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to create session' });
       } finally {
         clearInterval(heartbeat);
         try { controller.close(); } catch { /* already closed */ }
@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
           });
           emit({ type: 'result', result: {...result, questions: result.questions.map(publicQuestion)} });
         } catch (err: unknown) {
-          console.error('[practice/session] error:', err);
+          await DataRepository.generationFailed(user.id,body.project_id).catch(()=>undefined);
           throw err;
         }
       });
@@ -97,10 +97,12 @@ export async function POST(req: NextRequest) {
       body.project_id,
       options,
       { deadlineMs: Date.now() + 20_000 }
-    );
+    ).catch(async e=>{
+      await DataRepository.generationFailed(user.id,body.project_id).catch(()=>undefined);
+      throw e;
+    });
     return NextResponse.json({ session, questions:questions.map(publicQuestion), resumed });
   } catch (err) {
-    console.error('[practice/session] error:', err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to create session' }, { status: 500 });
+    return NextResponse.json({ error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to create session' }, { status: 500 });
   }
 }

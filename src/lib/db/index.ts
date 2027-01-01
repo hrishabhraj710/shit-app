@@ -1,5 +1,5 @@
 ﻿import { getAdminFirestore } from '@/lib/firebase/server';
-import { get, put } from '@vercel/blob';
+import { readPrivate, savePrivate, collision, namespace, sharedStore as isBlobConfigured } from './private-store';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -56,23 +56,16 @@ import { getModeConfig } from '@/lib/interview/modes';
 import { toExtractedContent, type GroundedProjectDraft } from '@/lib/ai/resume-analyzer';
 
 const WORKSPACE_VERSION = 2 as const;
-const BLOB_PREFIX = 'shit-app/workspaces/v2';
+const BLOB_PREFIX = `${namespace}/workspaces/v2`;
 const LOCAL_ROOT = path.join(process.cwd(), '.data', 'workspaces');
-
-interface WorkspaceMeta {
-  url?: string;
-}
 
 interface StoreGlobals {
   __shit_workspaces?: Map<string, WorkspaceState>;
-  __shit_workspace_meta?: Map<string, WorkspaceMeta>;
 }
 
 const g = globalThis as unknown as StoreGlobals;
 if (!g.__shit_workspaces) g.__shit_workspaces = new Map();
-if (!g.__shit_workspace_meta) g.__shit_workspace_meta = new Map();
 const memoryWorkspaces = g.__shit_workspaces;
-const workspaceMeta = g.__shit_workspace_meta;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -84,14 +77,6 @@ function todayKey(now = new Date()): string {
 
 function id(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-}
-
-function isBlobConfigured(): boolean {
-  // Vercel OIDC is injected in production; static token is not required there.
-  return Boolean(
-    process.env.BLOB_READ_WRITE_TOKEN ||
-    (process.env.VERCEL && process.env.BLOB_STORE_ID)
-  );
 }
 
 function workspacePath(userId: string): string {
@@ -183,68 +168,10 @@ function normalizeWorkspace(raw: WorkspaceState | null | undefined, userId: stri
     updated_at: raw.updated_at || base.updated_at,
   };
 }
-async function readBlobWorkspace(pathname: string, userId: string, access: 'private' | 'public'): Promise<{ state: WorkspaceState; url: string } | null> {
-  const result = await get(pathname, {
-    access,
-    useCache: false,
-    ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
-  });
-  if (!result || result.statusCode !== 200 || !result.stream) return null;
-  const text = await new Response(result.stream).text();
-  const parsed = JSON.parse(text) as WorkspaceState;
-  return { state: normalizeWorkspace(parsed, userId), url: result.blob.url };
-}
-
-function sanitizeBlobError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.slice(0, 200).replace(/[A-Za-z0-9_-]{30,}/g, '[redacted]');
-}
-
-async function readWorkspaceFromBlob(userId: string): Promise<WorkspaceState | null> {
-  if (!isBlobConfigured()) return null;
-  const pathname = workspacePath(userId);
-  // Workspaces contain private resume text and answers: always prefer private blob reads.
-  try {
-    const privateResult = await readBlobWorkspace(pathname, userId, 'private');
-    if (privateResult) {
-      workspaceMeta.set(userId, { url: privateResult.url });
-      return privateResult.state;
-    }
-  } catch (err) {
-    console.warn('[workspace] private blob read failed:', sanitizeBlobError(err));
-  }
-  // Backward compatibility: read pre-existing public workspaces without losing user data.
-  // The next write re-uploads the same pathname as private.
-  try {
-    const legacy = await readBlobWorkspace(pathname, userId, 'public');
-    if (legacy) {
-      workspaceMeta.set(userId, { url: legacy.url });
-      return legacy.state;
-    }
-  } catch (err) {
-    console.warn('[workspace] legacy public blob read failed:', sanitizeBlobError(err));
-  }
-  return null;
-}
-
-async function writeWorkspaceToBlob(userId: string, state: WorkspaceState): Promise<void> {
-  if (!isBlobConfigured()) return;
-  const pathname = workspacePath(userId);
-  const body = JSON.stringify(state);
-  try {
-    const result = await put(pathname, body, {
-      access: 'private',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: 'application/json; charset=utf-8',
-      cacheControlMaxAge: 0,
-      ...(process.env.BLOB_READ_WRITE_TOKEN ? { token: process.env.BLOB_READ_WRITE_TOKEN } : {}),
-    });
-    workspaceMeta.set(userId, { url: result.url });
-  } catch (err) {
-    console.warn('[workspace] blob write failed:', sanitizeBlobError(err));
-    throw err;
-  }
+async function readWorkspaceFromBlob(userId: string) {
+  const stored = await readPrivate<WorkspaceState>(workspacePath(userId));
+  if (stored && stored.value.profile?.id !== userId) throw new Error('Workspace unavailable');
+  return { state: normalizeWorkspace(stored?.value, userId), etag: stored?.etag };
 }
 
 async function readWorkspaceFromDisk(userId: string): Promise<WorkspaceState | null> {
@@ -308,26 +235,8 @@ async function readWorkspaceFromFirestoreLegacy(userId: string): Promise<Workspa
 }
 
 async function loadWorkspace(userId: string): Promise<WorkspaceState> {
-  // Serverless functions run in multiple independent containers: an in-memory cache
-  // would serve stale workspaces after another container persists a mutation.
-  // Always read durable Blob state first when configured; memory is only a fallback.
-  if (isBlobConfigured()) {
-    const fromBlob = await readWorkspaceFromBlob(userId);
-    if (fromBlob) {
-      memoryWorkspaces.set(userId, fromBlob);
-      return fromBlob;
-    }
-    const memFallback = memoryWorkspaces.get(userId);
-    if (memFallback) return normalizeWorkspace(memFallback, userId);
-    const diskFallback = await readWorkspaceFromDisk(userId);
-    if (diskFallback) {
-      memoryWorkspaces.set(userId, diskFallback);
-      return diskFallback;
-    }
-    const fresh = emptyWorkspace(userId);
-    memoryWorkspaces.set(userId, fresh);
-    return fresh;
-  }
+  if (isBlobConfigured()) return (await readWorkspaceFromBlob(userId)).state;
+  if (process.env.VERCEL) throw new Error('Durable storage required');
 
   const mem = memoryWorkspaces.get(userId);
   if (mem) return normalizeWorkspace(mem, userId);
@@ -354,18 +263,33 @@ async function loadWorkspace(userId: string): Promise<WorkspaceState> {
 
 async function writeWorkspace(userId: string, state: WorkspaceState): Promise<void> {
   state.updated_at = nowIso();
+  if (isBlobConfigured() || process.env.VERCEL) throw new Error('Transactional write required');
+  await writeWorkspaceToDisk(userId, state);
   memoryWorkspaces.set(userId, state);
-  if (isBlobConfigured()) {
-    await writeWorkspaceToBlob(userId, state);
-  } else {
-    await writeWorkspaceToDisk(userId, state);
-  }
 }
 
 async function mutateWorkspace<T>(
   userId: string,
   mutator: (state: WorkspaceState) => T | Promise<T>
 ): Promise<T> {
+  if (isBlobConfigured()) {
+    // Each read carries its own ETag. Replay only pure workspace changes on a conflict.
+    let epoch: string | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { state, etag } = await readWorkspaceFromBlob(userId);
+      if (epoch && epoch !== state.created_at) throw new Error('Workspace changed');
+      if (etag) epoch = state.created_at;
+      const result = await mutator(state);
+      state.updated_at = nowIso();
+      try {
+        await savePrivate(workspacePath(userId), state, etag);
+        return result;
+      } catch (e) {
+        if (!collision(e)) throw new Error('Workspace save unavailable');
+      }
+    }
+    throw new Error('Concurrent update. Retry.');
+  }
   // Serialize mutations per user within this runtime instance.
   const key = `__shit_lock_${userId}`;
   const locks = (globalThis as unknown as Record<string, Promise<unknown>>);
@@ -374,7 +298,8 @@ async function mutateWorkspace<T>(
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  locks[key] = prev.then(() => current);
+  const queued = prev.then(() => current);
+  locks[key] = queued;
   await prev.catch(() => undefined);
   try {
     const state = await loadWorkspace(userId);
@@ -383,7 +308,7 @@ async function mutateWorkspace<T>(
     return result;
   } finally {
     release();
-    if (locks[key] === current) delete locks[key];
+    if (locks[key] === queued) delete locks[key];
   }
 }
 function getSessionQuestions(state: WorkspaceState, sessionId: string): Question[] {
@@ -616,6 +541,36 @@ function capArray<T>(arr: T[], max: number): T[] {
   return arr.slice(arr.length - max);
 }
 export class DataRepository {
+  static async generationFailed(userId:string, projectId:string){
+    await mutateWorkspace(userId,state=>{
+      if(state.projects.some(p=>p.id===projectId&&p.user_id===userId)&&state.usage)state.usage.failures++;
+    });
+  }
+  static async quickQuiz<T>(
+    userId: string,
+    readOnly: boolean,
+    fn: (book: NonNullable<WorkspaceState['quickQuiz']>, resume: Resume | undefined, epoch: string) => T,
+    mark: (name: string) => void
+  ) {
+    if (!isBlobConfigured() && (process.env.VERCEL || process.env.FIREBASE_SERVICE_ACCOUNT_KEY)) {
+      throw new Error('Unsupported quiz store');
+    }
+    const run = (state: WorkspaceState) => {
+      mark('read');
+      const book = structuredClone(state.quickQuiz ?? {});
+      const result = fn(book, state.resumes.find(r => r.user_id === userId), state.created_at);
+      mark('plan');
+      if (!readOnly) {
+        if (state.usage?.deleted) throw new Error('Workspace deleted');
+        state.quickQuiz = book;
+      }
+      return result;
+    };
+    if (readOnly) return run(await loadWorkspace(userId));
+    const result = await mutateWorkspace(userId, run);
+    mark('write');
+    return result;
+  }
   static async getResumes(userId: string): Promise<Resume[]> {
     const state = await loadWorkspace(userId);
     return state.resumes
@@ -636,6 +591,11 @@ export class DataRepository {
   static async upsertUserProfile(userId: string, data: Partial<Profile>): Promise<Profile> {
     return mutateWorkspace(userId, (state) => {
       const now = nowIso();
+      if (data.email) {
+        const day=now.slice(0,10);
+        const prior=state.usage;
+        state.usage={firstDay:prior?.firstDay??day,lastDay:day,returned:!!prior&&!prior.deleted,failures:prior?.failures??0};
+      }
       state.profile = {
         ...state.profile,
         ...data,
@@ -669,6 +629,7 @@ export class DataRepository {
         created_at: createdAt,
       };
       state.resumes.unshift(resumeRecord);
+      if(state.quickQuiz)state.quickQuiz={counts:state.quickQuiz.counts,acquisition:state.quickQuiz.acquisition};
 
       const rawProjects = Array.isArray((analysis as { projects?: unknown[] }).projects) ? ((analysis as { projects: unknown[] }).projects) : [];
       const projectIds: string[] = [];
@@ -910,20 +871,23 @@ export class DataRepository {
     session.current_question_id = questions[0]?.id || null;
 
     // 4) Persist.
-    await mutateWorkspace(userId, (s) => {
+    const concurrent = await mutateWorkspace(userId, (s) => {
       const liveProject = s.projects.find((p) => p.id === projectId && p.user_id === userId);
+      if (!liveProject || s.created_at!==state.created_at) throw new Error('Project unavailable');
+      const active=s.sessions.find(x=>x.user_id===userId&&x.project_id===projectId&&x.status==='active'&&(x.mode||'adaptive')===requestedMode&&findUnansweredQuestions(s,x.id).length);
+      if(active)return {session:active,questions:getSessionQuestions(s,active.id),resumed:true};
       if (liveProject) {
         liveProject.updated_at = nowIso();
         if (manualLevel) liveProject.current_difficulty = Math.max(liveProject.current_difficulty || 1, manualLevel);
       }
       s.conceptMaps = { ...(s.conceptMaps || {}), [projectId]: conceptMap };
       s.sessions.unshift(session);
-      s.sessions = capArray(s.sessions, 120);
+      s.sessions = s.sessions.slice(0, 120);
       for (const q of questions) s.questions[q.id] = q;
       return null;
     });
 
-    return { session, questions, resumed: false };
+    return concurrent ?? { session, questions, resumed: false };
   }
 /**
  * Server-side timing validation: client-reported duration can never exceed the wall-clock
@@ -1929,6 +1893,7 @@ static async submitAnswer(
         delete (state as unknown as Record<string, unknown>)[key];
       }
       Object.assign(state, fresh);
+      state.usage={firstDay:todayKey(),lastDay:todayKey(),returned:false,failures:0,deleted:true};
       return null;
     });
   }

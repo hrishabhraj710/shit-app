@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import FileUploadZone from '@/components/FileUploadZone';
+import QuickQuiz from '@/components/QuickQuiz';
 import { Badge, Card } from '@/components/ui';
 
 const FEATURES = [
@@ -48,12 +49,13 @@ export default function LandingPage() {
             Turn your projects, skills, and experience into a focused learning experience. Defend every claim
             on your resume before someone asks you about it.
           </p>
-          <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
+          {process.env.NEXT_PUBLIC_QUICK_QUIZ==='on' && <QuickQuiz />}
+          <div className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-3">
             <a
               href="#upload"
               className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-ink px-6 py-3 text-sm font-semibold text-white shadow-sm ui-transition hover:bg-accent"
             >
-              Get Started <ArrowRight className="h-4 w-4" />
+              Full résumé &amp; GitHub analysis <ArrowRight className="h-4 w-4" />
             </a>
             <a
               href="#how-it-works"

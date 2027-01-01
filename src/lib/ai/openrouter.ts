@@ -36,6 +36,7 @@ export function isOpenRouterConfigured(): boolean {
 }
 
 export function externalAICallsDisabled(): boolean {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return true;
   return process.env.AI_DISABLE_EXTERNAL_CALLS === 'true' || process.env.AI_FORCE_DETERMINISTIC === 'true';
 }
 

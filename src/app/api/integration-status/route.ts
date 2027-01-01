@@ -80,7 +80,7 @@ async function probeFirebase(): Promise<{
       connected: false,
       projectId,
       latencyMs: Date.now() - start,
-      error: err instanceof Error ? err.message : String(err),
+      error: !process.env.VERCEL && err instanceof Error ? err.message : 'Authentication service unavailable',
       mode: 'identity_toolkit',
     };
   }

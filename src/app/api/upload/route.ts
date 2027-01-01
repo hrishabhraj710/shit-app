@@ -121,8 +121,7 @@ export async function POST(req: NextRequest) {
         claim_count: p.quantitative_claims.length,
       })),
     }, { headers: responseHeaders });
-  } catch (err) {
-    console.error('[upload] error:', err);
+  } catch {
     if (activeJobId && ownerId) {
       await DataRepository.updateUploadJob(ownerId, activeJobId, {
         status: 'failed',

@@ -90,8 +90,8 @@ export async function extractTextFromFile(
         if (text && text.trim().length > 0) {
           return { text: sanitizeDocumentText(text) };
         }
-      } catch (pdfErr) {
-        console.warn('unpdf failed, trying fallback PDF stream parsing:', pdfErr);
+      } catch {
+        console.warn('PDF extraction failed; using fallback.');
       }
 
       // Fallback basic text extraction if unpdf fails on complex stream
@@ -103,11 +103,10 @@ export async function extractTextFromFile(
     }
 
     return { text: '', error: 'Unknown file format' };
-  } catch (error: unknown) {
-    console.error(`Error parsing file ${fileName}:`, error);
+  } catch {
     return {
       text: '',
-      error: `Failed to extract text from ${fileName}: ${error instanceof Error ? error.message : String(error)}`,
+      error: 'Failed to extract document text.',
     };
   }
 }

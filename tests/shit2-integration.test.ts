@@ -135,14 +135,16 @@ describe('SH!T 2.0 end-to-end adaptive learning journey', () => {
     expect(sData.session.blueprint.mcq_ratio_target).toBeGreaterThanOrEqual(0.85);
     const mcqCount = sData.questions.filter((q) => q.response_format === 'multiple_choice').length;
     expect(mcqCount / 10).toBeGreaterThanOrEqual(0.85);
-    expect(sData.questions.filter((q) => q.response_format === 'multiple_choice').every((q) => q.options?.length === 4 && !!q.correct_option)).toBe(true);
+    expect(sData.questions.filter((q) => q.response_format === 'multiple_choice').every((q) => q.options?.length === 4 && !q.correct_option)).toBe(true);
+    const readKeys=async()=>JSON.parse(await fs.readFile(path.join('.data','workspaces',`${userId}.json`),'utf8')).questions;
+    const keys=await readKeys();
     expect(new Set(sData.questions.map((q) => q.question_text)).size).toBe(10);
     expect(sData.questions[0].difficulty).toBe(1);
     expect(sData.questions.every((q) => !/â€|âˆ|â‰/.test(q.question_text))).toBe(true);
 
     // Deliberately answer Q1 incorrectly -> exactly one easier MCQ remediation.
     const q1 = sData.questions[0];
-    const wrongOption = (['A', 'B', 'C', 'D'] as const).find((o) => o !== q1.correct_option)!;
+    const wrongOption = (['A', 'B', 'C', 'D'] as const).find((o) => o !== keys[q1.id].correct_option)!;
     const bad = await submitAnswer({
       session_id: sData.session.id, project_id: projectId, question_id: q1.id,
       selected_option: wrongOption, response: { selected_option: wrongOption }, confidence: 'high',
@@ -158,10 +160,12 @@ describe('SH!T 2.0 end-to-end adaptive learning journey', () => {
     expect(rem.response_format).toBe('multiple_choice');
     expect(rem.difficulty).toBeLessThanOrEqual(q1.difficulty);
 
-    // The remediation question is returned in full with its options and answer key.
+    // Only the server-side fixture contains the remediation key.
     const remDetail = rem;
     expect(remDetail.options?.length).toBe(4);
-    const remWrong = (['A', 'B', 'C', 'D'] as const).find((o) => o !== remDetail.correct_option)!;
+    expect(remDetail.correct_option).toBeUndefined();
+    const repairKey=(await readKeys())[rem.id].correct_option;
+    const remWrong = (['A', 'B', 'C', 'D'] as const).find((o) => o !== repairKey)!;
     const badRem = await submitAnswer({
       session_id: sData.session.id, project_id: projectId, question_id: rem.id,
       selected_option: remWrong, response: { selected_option: remWrong }, confidence: 'low',
@@ -176,7 +180,7 @@ describe('SH!T 2.0 end-to-end adaptive learning journey', () => {
     const ordered = [sData.questions[1], ...sData.questions.slice(2)];
     for (let i = 0; i < ordered.length && !latest.session_stats.is_session_complete; i++) {
       const q = ordered[i];
-      const answerOption = q.correct_option || 'A';
+      const answerOption = keys[q.id].correct_option;
       latest = await submitAnswer({
         session_id: sData.session.id, project_id: projectId, question_id: q.id,
         selected_option: answerOption, response: { selected_option: answerOption }, confidence: 'high',

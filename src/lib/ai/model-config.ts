@@ -215,6 +215,7 @@ export function freeOnlyMode(): boolean {
 }
 
 export function externalAICallsDisabled(): boolean {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return true;
   return env('AI_DISABLE_EXTERNAL_CALLS') === 'true' || env('AI_FORCE_DETERMINISTIC') === 'true';
 }
 

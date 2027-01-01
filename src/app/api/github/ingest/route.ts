@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
       await DataRepository.updateGitHubIngestionJob(user.id, job.id, { status: 'failed', stage: 'GitHub authorization expired', error: 'GitHub authorization expired/revoked. Reconnect required.', completed_at: new Date().toISOString() });
       return NextResponse.json({ error: 'GitHub authorization expired/revoked. Reconnect required.' }, { status: 401 });
     }
-    await DataRepository.updateGitHubIngestionJob(user.id, job.id, { status: 'failed', stage: 'Failed', error: msg.slice(0, 300), completed_at: new Date().toISOString() });
-    return NextResponse.json({ error: 'GitHub ingestion failed', detail: msg.slice(0, 200) }, { status: 500 });
+    await DataRepository.updateGitHubIngestionJob(user.id, job.id, { status: 'failed', stage: 'Failed', error: 'GitHub ingestion failed', completed_at: new Date().toISOString() });
+    return NextResponse.json({ error: 'GitHub ingestion failed' }, { status: 500 });
   }
 }

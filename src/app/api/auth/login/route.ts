@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
 
     // Demo / guest session (explicit).
     if (body.mode === 'demo') {
-      const demoId = `demo-${crypto.randomUUID().slice(0, 8)}`;
+      const demoId = `demo-${crypto.randomUUID()}`;
       const user: AuthUser = {
         id: demoId,
         email: 'demo@shit.local',

@@ -1,5 +1,6 @@
 import { ClaimAssessment } from '@/types';
 import { redactRepoText } from '../redact';
+import { reasoning } from '../quiz/quality';
 
 export const STOPWORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'if', 'then', 'else', 'for', 'of', 'to', 'in', 'on',
@@ -185,8 +186,10 @@ export function shuffleOptions(
 export function isDuplicateQuestion(questionText: string, history: string[]): boolean {
   const compact = (s: string) => normalizeForComparison(s).replace(/[-–—]/g, ' ').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
   const normalized = compact(questionText);
+  const task = reasoning(questionText);
   if (!normalized) return false;
   for (const prev of history.slice(-60)) {
+    if (task && task === reasoning(prev)) return true;
     const prevNorm = compact(prev);
     if (!prevNorm) continue;
     if (prevNorm === normalized) return true;

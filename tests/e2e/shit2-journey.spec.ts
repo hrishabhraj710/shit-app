@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 const RESUME_TEXT = `Priya Nair
 Staff Backend Engineer
@@ -92,7 +93,14 @@ test.describe('SH!T 2.0 adaptive learning journey', () => {
     expect(first).toBeTruthy();
     expect(first.response_format).toBe('multiple_choice');
     expect(first.difficulty).toBe(1);
-    const wrongIndex = ['A', 'B', 'C', 'D'].findIndex((l) => l !== first.correct_option);
+    expect(first.correct_option).toBeUndefined();
+    // Read only this synthetic account's local fixture, never send a grading key to the page.
+    const {user}=await (await page.request.get('/api/profile')).json();
+    expect(user.id).toMatch(/^demo-[a-zA-Z0-9_-]+$/);
+    const fixture=JSON.parse(await readFile(`.data/workspaces/${user.id}.json`,'utf8'));
+    const key=fixture.questions[first.id].correct_option;
+    expect(key).toMatch(/^[A-D]$/);
+    const wrongIndex = ['A', 'B', 'C', 'D'].findIndex((l) => l !== key);
     expect(wrongIndex).toBeGreaterThanOrEqual(0);
     // Keyboard A-D selection.
     await page.keyboard.press('abcd'[wrongIndex]);

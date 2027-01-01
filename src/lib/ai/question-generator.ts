@@ -39,6 +39,7 @@ import {
   truncate,
   wrapUntrustedData,
 } from './guardrails';
+import { distinctChoices } from '../quiz/quality';
 import { redactRepoText } from '../redact';
 
 export const ALL_QUESTION_TYPES: QuestionType[] = [
@@ -2130,9 +2131,8 @@ function groundGeneratedQuestion(
     // own A-D labels don't duplicate/conflict. Keep positional order because correct_option
     // refers to option position (A-D), not embedded text labels.
     const stripLabel = (o: string) => normalizeWhitespace(String(o || '')).replace(/^[A-D][\).:\-]\s+/i, '');
-    const cleanedRaw = options.map((o) => stripLabel(String(o || ''))).filter(Boolean);
-    const cleaned = Array.from(new Set(cleanedRaw));
-    if (cleaned.length !== 4 || !correctOption || !['A', 'B', 'C', 'D'].includes(correctOption)) {
+    const cleaned = options.map((o) => stripLabel(String(o || '')));
+    if (!distinctChoices(cleaned) || !correctOption || !['A', 'B', 'C', 'D'].includes(correctOption)) {
       return { ok: false, reason: 'invalid multiple choice options' };
     }
     const shuffled = shuffleOptions(cleaned, correctOption, seed);
@@ -2241,7 +2241,7 @@ export function validateQuestionDraft(
     if (options.length !== 4) return { ok: false, reason: 'MCQ requires four options' };
     if (!draft.correct_option || !['A', 'B', 'C', 'D'].includes(draft.correct_option)) return { ok: false, reason: 'missing answer key' };
     const normalized = options.map((o) => normalizeWhitespace(o).toLowerCase());
-    if (new Set(normalized).size !== 4) return { ok: false, reason: 'duplicate options' };
+    if (!distinctChoices(options) || new Set(normalized).size !== 4) return { ok: false, reason: 'duplicate options' };
     if (normalized.some((o) => /all of the above|none of the above|both a and b|both a and c|both b and c/i.test(o))) return { ok: false, reason: 'ambiguous option' };
     // Reject answer-length clues.
     const lengths = options.map((o) => o.trim().length);

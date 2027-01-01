@@ -40,7 +40,7 @@ function ndjsonStream(handler: (emit: (event: Record<string, unknown>) => void) 
       try {
         await handler(emit);
       } catch (err: unknown) {
-        emit({ type: 'error', error: err instanceof Error ? err.message : 'Failed to submit answer' });
+        emit({ type: 'error', error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to submit answer' });
       } finally {
         clearInterval(heartbeat);
         try { controller.close(); } catch { /* already closed */ }
@@ -116,7 +116,6 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json(publicSubmission(result));
   } catch (err) {
-    console.error('[practice/submit] error:', err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Failed to submit answer' }, { status: 500 });
+    return NextResponse.json({ error: !process.env.VERCEL && err instanceof Error ? err.message : 'Failed to submit answer' }, { status: 500 });
   }
 }

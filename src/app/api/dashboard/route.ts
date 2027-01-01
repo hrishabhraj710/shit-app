@@ -10,8 +10,7 @@ export async function GET() {
   try {
     const overview = await DataRepository.getDashboardOverview(user.id);
     return NextResponse.json(overview, { headers: { 'Cache-Control': 'no-store' } });
-  } catch (err) {
-    console.error('[api/dashboard] failed:', err);
+  } catch {
     return NextResponse.json({ error: 'Could not load your dashboard. Please retry.' }, { status: 500 });
   }
 }

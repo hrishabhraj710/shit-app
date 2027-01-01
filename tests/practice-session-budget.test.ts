@@ -342,8 +342,6 @@ describe('POST /api/practice/session streaming contract and bounded route config
   it('non-streaming JSON mode returns a full 10-question plain JSON batch under the 30s proxy idle-reset window when LLMs hang', async () => {
     cookieStore.clear();
     process.env.OPENROUTER_API_KEY = 'sk-or-testkey1234567890abcdef1234567890';
-    process.env.AI_DISABLE_EXTERNAL_CALLS = 'false';
-    process.env.AI_FORCE_DETERMINISTIC = 'false';
     resetProviderHealth();
 
     const loginRes = await login(req('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'demo' }) }));
@@ -362,6 +360,8 @@ describe('POST /api/practice/session streaming contract and bounded route config
     const realFetch = global.fetch;
     global.fetch = vi.fn(hangingFetch) as unknown as typeof fetch;
     try {
+      process.env.AI_DISABLE_EXTERNAL_CALLS = 'false';
+      process.env.AI_FORCE_DETERMINISTIC = 'false';
       const started = Date.now();
       const jsonRes = await practiceSession(req('/api/practice/session', {
         method: 'POST',
@@ -381,10 +381,12 @@ describe('POST /api/practice/session streaming contract and bounded route config
       for (const q of data.questions) {
         if (q.response_format === 'multiple_choice') {
           expect(q.options).toHaveLength(4);
-          expect(q.correct_option).toBeTruthy();
+          expect(q.correct_option).toBeUndefined();
         }
       }
     } finally {
+      process.env.AI_DISABLE_EXTERNAL_CALLS = 'true';
+      process.env.AI_FORCE_DETERMINISTIC = 'true';
       global.fetch = realFetch;
       resetProviderHealth();
     }

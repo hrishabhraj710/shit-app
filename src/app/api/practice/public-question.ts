@@ -2,8 +2,9 @@ import type { Question, SubmitAnswerResponse } from '@/types';
 
 // Keep the grading key server-side until submission, including queued repairs.
 export function publicQuestion(q: Question) {
-  if (q.mode !== 'project_technical') return q;
-  return { ...q, correct_option: undefined, explanation: undefined, rubric: undefined };
+  const numeric = q.rubric?.numeric;
+  return { ...q, correct_option: undefined, explanation: undefined,
+    rubric: numeric?.unit ? {numeric:{unit:numeric.unit}} : undefined };
 }
 
 export function publicSubmission(result: SubmitAnswerResponse) {

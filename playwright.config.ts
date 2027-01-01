@@ -37,6 +37,7 @@ export default defineConfig({
       BLOB_STORE_ID: '',
       VERCEL: '',
       NEXT_PUBLIC_FIREBASE_API_KEY: '',
+      FIREBASE_SERVICE_ACCOUNT_KEY: '',
       NEXT_PUBLIC_FIREBASE_PROJECT_ID: '',
     },
   },
